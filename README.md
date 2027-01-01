@@ -26,6 +26,6 @@ This app runs 100% client-side with **no backend server** and **no hardcoded API
 - **AI Engine:** Google Gemini API (Bring Your Own Key)
 
 ## License & Copyright
-Copyright © 2027 **[Your Name or GitHub Username]**. All Rights Reserved.
+Copyright © 2027 **CarmFx**. All Rights Reserved.
 
 This repository is publicly viewable solely for hosting via GitHub Pages. No permission is granted to copy, modify, redistribute, or use this code for commercial or non-commercial projects without explicit written consent from the author. See the `LICENSE` file for details.
