@@ -3,7 +3,7 @@
    Uses strictly relative ./ paths so offline caching works under any subpath.
    ============================================================================ */
 
-const CACHE_NAME = 'aspar-chamber-v3';
+const CACHE_NAME = 'aspar-chamber-v4';
 const CORE_ASSETS = [
   './',
   './index.html',

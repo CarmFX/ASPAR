@@ -173,7 +173,30 @@
             </div>
           </div>
 
-          <div id="prep-blueprint-fields" class="blueprint-fields"></div>
+          <div class="note-editor-card" id="prep-editor-card">
+            <div class="editor-head-row">
+              <span class="small muted">Blank editable board — organize your points however you like.</span>
+              <div class="btn-row-tight">
+                <button type="button" class="btn btn-xs btn-ghost" id="btn-prep-insert-bp" title="Optionally drop your role's blueprint headings into the board">Insert Blueprint Headings</button>
+                <button type="button" class="btn btn-xs btn-ghost" id="btn-prep-expand-board" title="Expand note board fullscreen">⤢ Expand</button>
+              </div>
+            </div>
+            <div class="editor-toolbar" id="prep-editor-toolbar" data-editor="prep-note-board" role="toolbar" aria-label="Prep note formatting">
+              <button type="button" class="toolbar-btn" data-cmd="bold" title="Bold"><strong>B</strong></button>
+              <button type="button" class="toolbar-btn" data-cmd="italic" title="Italic"><em>I</em></button>
+              <button type="button" class="toolbar-btn" data-cmd="underline" title="Underline"><u>U</u></button>
+              <button type="button" class="toolbar-btn" data-cmd="insertUnorderedList" title="Bullet list">• List</button>
+              <button type="button" class="toolbar-btn" data-cmd="insertOrderedList" title="Numbered list">1. List</button>
+              <select id="prep-font-size" class="toolbar-select" aria-label="Font size" title="Font size">
+                <option value="14px">14px</option>
+                <option value="16px" selected>16px</option>
+                <option value="18px">18px</option>
+                <option value="21px">21px</option>
+              </select>
+              <button type="button" class="toolbar-btn" data-cmd="removeFormat" title="Clear formatting">Tx</button>
+            </div>
+            <div id="prep-note-board" class="rich-note-board" contenteditable="true" role="textbox" aria-multiline="true" data-placeholder="Write your notes (optional)... e.g., C - Context, M - Model, A - AREL points"></div>
+          </div>
         </div>
 
         <!-- Collapsible Quick Phrase Bank Drawer inside Prep -->
@@ -363,18 +386,54 @@
           </div>
         </div>
 
-        <!-- Inline Quick Flow Scratchpad (visible on desktop) -->
-        <aside class="stage-flow-card card">
+        <!-- Inline Editable Prep & Live Flow Notes Panel -->
+        <aside class="stage-flow-card card" id="chamber-notes-card">
           <div class="flow-header">
-            <h3>Live Flow Notes</h3>
-            <span class="muted small">Track clashes &amp; POIs</span>
+            <div class="chamber-note-tabs" role="tablist">
+              <button type="button" class="chamber-note-tab active" id="tab-chamber-prep" data-ctab="prep">My Prep Notes</button>
+              <button type="button" class="chamber-note-tab" id="tab-chamber-flow" data-ctab="flow">Live Flow Notes</button>
+            </div>
+            <button type="button" class="btn btn-xs btn-ghost" id="btn-chamber-expand-board" title="Expand note board">⤢ Expand</button>
           </div>
-          <div class="flow-tips">
-            <strong>Remember:</strong> Mark opponent's exact claim (T), your counter (B-B-T), and weighing (S-R-P).
+          <div class="chamber-role-pick-row" id="chamber-prep-role-wrap">
+            <label for="chamber-prep-role-select" class="small muted">Role:</label>
+            <select id="chamber-prep-role-select"></select>
           </div>
           <div class="private-note-hint" id="flow-private-note-hint">Private notes — not graded (only your spoken speech is judged).</div>
-          <textarea id="live-flow-notes" class="flow-textarea" placeholder="Write flowing notes here while listening...&#10;&#10;Opp Claim (T):&#10;My Rebuttal (B-B-T):&#10;Weighing (S-R-P):&#10;POI Idea:"></textarea>
+          <div class="editor-toolbar toolbar-compact" id="chamber-editor-toolbar" data-editor="chamber-active" role="toolbar" aria-label="Chamber note formatting">
+            <button type="button" class="toolbar-btn" data-cmd="bold" title="Bold"><strong>B</strong></button>
+            <button type="button" class="toolbar-btn" data-cmd="italic" title="Italic"><em>I</em></button>
+            <button type="button" class="toolbar-btn" data-cmd="underline" title="Underline"><u>U</u></button>
+            <button type="button" class="toolbar-btn" data-cmd="insertUnorderedList" title="Bullet list">•</button>
+            <button type="button" class="toolbar-btn" data-cmd="insertOrderedList" title="Numbered list">1.</button>
+            <select id="chamber-note-font-size" class="toolbar-select" aria-label="Font size" title="Font size">
+              <option value="14px">14px</option>
+              <option value="15px" selected>15px</option>
+              <option value="17px">17px</option>
+              <option value="20px">20px</option>
+            </select>
+          </div>
+          <div id="chamber-prep-board" class="rich-note-board chamber-note-board" contenteditable="true" role="textbox" aria-multiline="true" data-placeholder="Your prep notes appear here — edit freely during the round (optional)..."></div>
+          <div id="chamber-flow-board" class="rich-note-board chamber-note-board hidden" contenteditable="true" role="textbox" aria-multiline="true" data-placeholder="Write live flow notes while listening (optional)... e.g., Opp Claim (T), Rebuttal (B-B-T), Weighing (S-R-P), POI idea"></div>
         </aside>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 3.5: DEBATE ENDED ==================== -->
+    <section id="view-ended" class="view hidden">
+      <div class="ended-card card">
+        <span class="ended-pill">ROUND COMPLETE</span>
+        <h1 class="ended-title">Debate Ended</h1>
+        <p id="ended-motion-display" class="ended-motion"></p>
+        <div id="ended-round-stats" class="ended-stats-strip"></div>
+        <p class="muted small">All speeches are complete and timers have stopped. Review your adjudication, save the rundown, or start fresh.</p>
+        <div class="ended-actions">
+          <button type="button" id="btn-ended-check-results" class="btn-arena-primary">Check Results</button>
+          <div class="ended-secondary-row">
+            <button type="button" id="btn-ended-save-rundown" class="pill-btn pill-btn-lg">Save Debate Rundown</button>
+            <button type="button" id="btn-ended-new-round" class="pill-btn pill-btn-lg">Start a New Round</button>
+          </div>
+        </div>
       </div>
     </section>
 

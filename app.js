@@ -486,8 +486,10 @@
     lineup: [], // array of role IDs in speaking order
     activeTurnIndex: 0,
     speeches: {}, // roleId -> speech record
-    prepNotes: {}, // roleId -> { top3: ['','',''], fields: { key: val } }
-    liveFlowNotes: '',
+    prepNotes: {}, // roleId -> { top3: ['','',''], html: '', fontSize: '16px' }
+    liveFlowNotesHtml: '',
+    activeChamberNoteTab: 'prep', // 'prep' | 'flow'
+    activeChamberPrepRole: 'PM',
     activePrepRole: 'PM',
     lastFocusedNoteEl: null,
 
@@ -497,6 +499,7 @@
     prepInterval: null,
     prepAutoEnterTimer: null,
     prepLocked: false,
+    aiFinishAutoTimer: null,
 
     // Chamber timer & bell state
     bellMuted: false,
@@ -603,6 +606,25 @@
     if (isReply) return total; // No POIs in Reply
     if (minutes >= 7) return 60; // First & last 1 min on 7-min+ speeches
     return Math.round(total * 0.15); // First & last 15% on shorter speeches
+  }
+
+  function computeOvertimePenalty(durationSec, allottedSec) {
+    const actual = Math.max(0, Math.round(Number(durationSec) || 0));
+    const allotted = Math.max(0, Math.round(Number(allottedSec) || 0));
+    if (!allotted || actual <= allotted) {
+      return { overtimeSec: 0, penalty: 0, label: 'On Time ✓' };
+    }
+    const over = actual - allotted;
+    if (over <= 15) {
+      return { overtimeSec: over, penalty: 0, label: `+${over}s (15s Grace)` };
+    }
+    if (over <= 30) {
+      return { overtimeSec: over, penalty: 1, label: `+${over}s (-1 pt Method)` };
+    }
+    if (over <= 60) {
+      return { overtimeSec: over, penalty: 2, label: `+${over}s (-2 pts Method)` };
+    }
+    return { overtimeSec: over, penalty: 3, label: `+${over}s (-3 pts max)` };
   }
 
   function buildLineupOrder(selectedSeats) {
@@ -918,8 +940,9 @@ Return STRICT JSON only:
         const s = speeches[roleId];
         const r = SPEAKER_ROLES[roleId];
         const phrases = detectUsedPhrases(s?.transcript || '').map(p => `${p.id}: ${p.phrase}`);
+        const ot = computeOvertimePenalty(s?.durationSec || 0, s?.allottedSec || 0);
         return `=== ${r.name} (${r.shortName} | ${r.side.toUpperCase()} | Blueprint: ${r.blueprint} | Controller: ${s?.controller || 'human'}) ===
-Duration: ${Math.round(s?.durationSec || 0)}s | WPM: ${s?.wpm || 0} | Deliberate Pauses: ${s?.deliberatePauses || 0} | Awkward Blanks (>3s): ${s?.awkwardPauses || 0} | Longest Mid-Sentence Stall: ${(s?.longestMidStallSec || 0).toFixed(1)}s
+Allotted: ${Math.round(s?.allottedSec || 0)}s | Duration: ${Math.round(s?.durationSec || 0)}s | Overtime: ${ot.overtimeSec}s (${ot.label}) | WPM: ${s?.wpm || 0} | Deliberate Pauses: ${s?.deliberatePauses || 0} | Awkward Blanks (>3s): ${s?.awkwardPauses || 0} | Longest Mid-Sentence Stall: ${(s?.longestMidStallSec || 0).toFixed(1)}s
 Fillers: ${JSON.stringify(s?.fillerBreakdown || {})}
 Detected Phrase Bank Hits: ${phrases.length ? phrases.join(' | ') : 'None'}
 Transcript:
@@ -941,6 +964,7 @@ Role & Framework Rules to audit strictly:
 - Whips (GW/OW): ZERO new constructive arguments allowed!
 - Reply (OR/GR): Calm judge tone, NO new arguments/examples/rebuttals.
 - Motion Loyalty: Flag if a speaker softened the motion or undercut their own side's burden.
+- Overtime Grading Rule: Speakers receive a 15-second grace period after allotted time (0 penalty). Beyond 15s overtime, apply ONLY a small low-weight deduction inside Method (/40) (1 pt for 16-30s over, 2 pts for 31-60s over, max 3 pts for >60s over). Never let mild overtime outweigh superior Matter, arguments, rebuttals, or S-R-P weighing.
 - Grade strictly on the spoken transcript and audio/delivery metrics provided. Private prep notes and flow notes are never graded.
 
 Check for these EXACT 7 Logical Fallacies across ALL speeches:
@@ -1065,9 +1089,11 @@ Return STRICT JSON matching this schema:
         manner -= Math.min(4, (s.awkwardPauses || 0) * 1.2);
         manner -= Math.min(3, Math.floor((s.fillerCount || 0) / 3));
 
+        const ot = computeOvertimePenalty(s.durationSec || 0, s.allottedSec || 0);
         if (wc < 15) { matter = 18; method = 18; manner = 10; }
+        method -= ot.penalty;
         matter = Math.round(Math.max(15, Math.min(39, matter)));
-        method = Math.round(Math.max(15, Math.min(39, method)));
+        method = Math.round(Math.max(12, Math.min(39, method)));
         manner = Math.round(Math.max(8, Math.min(19, manner)));
         const total = matter + method + manner;
 
@@ -1607,12 +1633,12 @@ Return STRICT JSON matching this schema:
 
   function switchView(viewName) {
     state.view = viewName;
-    ['setup', 'prep', 'chamber', 'adjudication'].forEach(v => {
+    ['setup', 'prep', 'chamber', 'ended', 'adjudication'].forEach(v => {
       const el = $(`view-${v}`);
       if (el) el.classList.toggle('hidden', v !== viewName);
       if (el) el.classList.toggle('active', v === viewName);
     });
-    const labels = { setup: 'Setup', prep: 'Prep Room', chamber: 'Live Chamber', adjudication: 'Adjudication' };
+    const labels = { setup: 'Setup', prep: 'Prep Room', chamber: 'Live Chamber', ended: 'Debate Ended', adjudication: 'Adjudication' };
     $('nav-stage-pill').textContent = labels[viewName] || 'Setup';
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
@@ -1792,10 +1818,7 @@ Return STRICT JSON matching this schema:
   function initPrepNotesForLineup() {
     state.prepNotes = {};
     state.lineup.forEach(roleId => {
-      const r = SPEAKER_ROLES[roleId];
-      const fields = {};
-      r.noteSections.forEach(sec => { fields[sec.key] = ''; });
-      state.prepNotes[roleId] = { top3: ['', '', ''], fields };
+      state.prepNotes[roleId] = { top3: ['', '', ''], html: '', fontSize: '16px' };
     });
   }
 
@@ -1825,8 +1848,8 @@ Return STRICT JSON matching this schema:
     state.lineup = order;
     state.activeTurnIndex = 0;
     state.speeches = {};
-    state.liveFlowNotes = '';
-    $('live-flow-notes').value = '';
+    state.liveFlowNotesHtml = '';
+    if ($('chamber-flow-board')) $('chamber-flow-board').innerHTML = '';
     initPrepNotesForLineup();
 
     if (skipPrep || state.prepMinutes === 0) {
@@ -1913,11 +1936,19 @@ Return STRICT JSON matching this schema:
     state.prepLocked = Boolean(locked);
     const prepView = $('view-prep');
     if (prepView) {
-      prepView.querySelectorAll('textarea, input').forEach(el => {
+      prepView.querySelectorAll('textarea, input, select').forEach(el => {
         el.disabled = state.prepLocked;
       });
     }
-    ['btn-prep-toggle', 'btn-prep-plus1', 'btn-prep-fill-starter', 'btn-prep-to-chamber'].forEach(id => {
+    const board = $('prep-note-board');
+    if (board) {
+      board.contentEditable = state.prepLocked ? 'false' : 'true';
+      board.classList.toggle('is-locked', state.prepLocked);
+    }
+    document.querySelectorAll('#prep-editor-toolbar .toolbar-btn').forEach(btn => {
+      btn.disabled = state.prepLocked;
+    });
+    ['btn-prep-toggle', 'btn-prep-plus1', 'btn-prep-fill-starter', 'btn-prep-insert-bp', 'btn-prep-to-chamber'].forEach(id => {
       const btn = $(id);
       if (btn) btn.disabled = state.prepLocked;
     });
@@ -1969,7 +2000,17 @@ Return STRICT JSON matching this schema:
     });
     renderPhraseList('prep-phrase-list', prepPhraseFilter, $('prep-phrase-search').value, (phrase) => {
       const target = state.lastFocusedNoteEl;
-      if (target && document.body.contains(target) && target.closest('#view-prep')) {
+      if (state.prepLocked) return;
+      if (target && target.isContentEditable && document.body.contains(target) && target.closest('#view-prep')) {
+        target.focus();
+        try {
+          document.execCommand('insertText', false, phrase.text + ' ');
+        } catch {
+          target.innerHTML += escapeHtml(phrase.text) + ' ';
+        }
+        target.dispatchEvent(new Event('input', { bubbles: true }));
+        showToast(`Inserted ${phrase.id} into notes.`, 'ok', 1800);
+      } else if (target && 'value' in target && document.body.contains(target) && target.closest('#view-prep')) {
         const start = target.selectionStart ?? target.value.length;
         const end = target.selectionEnd ?? target.value.length;
         const insert = (start > 0 && target.value[start - 1] !== ' ' && target.value[start - 1] !== '\n' ? ' ' : '') + phrase.text + ' ';
@@ -1978,8 +2019,15 @@ Return STRICT JSON matching this schema:
         target.focus();
         showToast(`Inserted ${phrase.id} into notes.`, 'ok', 1800);
       } else {
-        navigator.clipboard?.writeText(phrase.text).catch(() => {});
-        showToast(`Copied phrase: "${phrase.text}"`, 'ok', 2200);
+        const board = $('prep-note-board');
+        if (board && !state.prepLocked) {
+          board.innerHTML += (board.innerHTML ? '<br/>' : '') + escapeHtml(phrase.text) + ' ';
+          board.dispatchEvent(new Event('input', { bubbles: true }));
+          showToast(`Inserted ${phrase.id} into notes.`, 'ok', 1800);
+        } else {
+          navigator.clipboard?.writeText(phrase.text).catch(() => {});
+          showToast(`Copied phrase: "${phrase.text}"`, 'ok', 2200);
+        }
       }
     });
   }
@@ -2013,7 +2061,7 @@ Return STRICT JSON matching this schema:
 
   function renderPrepRolePad(roleId) {
     const r = SPEAKER_ROLES[roleId];
-    const notes = state.prepNotes[roleId] || { top3: ['', '', ''], fields: {} };
+    const notes = state.prepNotes[roleId] || { top3: ['', '', ''], html: '', fontSize: '16px' };
     state.prepNotes[roleId] = notes;
 
     $('prep-role-header').innerHTML = `
@@ -2028,22 +2076,46 @@ Return STRICT JSON matching this schema:
       inp.oninput = () => { notes.top3[idx] = inp.value; };
     });
 
-    const box = $('prep-blueprint-fields');
-    box.innerHTML = r.noteSections.map(sec => `
-      <div class="bp-field-card">
-        <label for="note-${roleId}-${sec.key}">${escapeHtml(sec.label)}</label>
-        <div class="bp-field-hint">${escapeHtml(sec.hint)}</div>
-        <textarea id="note-${roleId}-${sec.key}" rows="4" placeholder="Write bullet notes for ${escapeHtml(sec.label)}...">${escapeHtml(notes.fields[sec.key] || '')}</textarea>
-      </div>
-    `).join('');
+    const board = $('prep-note-board');
+    if (board) {
+      board.innerHTML = notes.html || '';
+      board.style.fontSize = notes.fontSize || '16px';
+      board.contentEditable = state.prepLocked ? 'false' : 'true';
+      board.classList.toggle('is-locked', Boolean(state.prepLocked));
+      board.onfocus = () => { state.lastFocusedNoteEl = board; };
+      board.oninput = () => {
+        notes.html = board.innerHTML === '<br>' ? '' : board.innerHTML;
+      };
+      state.lastFocusedNoteEl = board;
+    }
+    if ($('prep-font-size')) $('prep-font-size').value = notes.fontSize || '16px';
+  }
 
-    box.querySelectorAll('textarea').forEach((ta, i) => {
-      const secKey = r.noteSections[i].key;
-      ta.disabled = Boolean(state.prepLocked);
-      ta.addEventListener('focus', () => { state.lastFocusedNoteEl = ta; });
-      ta.addEventListener('input', () => { notes.fields[secKey] = ta.value; });
-    });
-    state.lastFocusedNoteEl = box.querySelector('textarea');
+  function syncChamberPrepBoard() {
+    const sel = $('chamber-prep-role-select');
+    const roleId = state.activeChamberPrepRole || state.lineup[0];
+    if (!roleId) return;
+    if (sel && sel.value !== roleId) sel.value = roleId;
+    const notes = state.prepNotes[roleId] || { top3: ['', '', ''], html: '', fontSize: '16px' };
+    state.prepNotes[roleId] = notes;
+    const board = $('chamber-prep-board');
+    if (board) {
+      board.innerHTML = notes.html || '';
+      board.style.fontSize = notes.fontSize || '15px';
+    }
+  }
+
+  function switchChamberNoteTab(tab) {
+    state.activeChamberNoteTab = tab;
+    $('tab-chamber-prep')?.classList.toggle('active', tab === 'prep');
+    $('tab-chamber-flow')?.classList.toggle('active', tab === 'flow');
+    $('chamber-prep-role-wrap')?.classList.toggle('hidden', tab !== 'prep');
+    $('chamber-prep-board')?.classList.toggle('hidden', tab !== 'prep');
+    $('chamber-flow-board')?.classList.toggle('hidden', tab !== 'flow');
+  }
+
+  function getActiveChamberBoard() {
+    return state.activeChamberNoteTab === 'flow' ? $('chamber-flow-board') : $('chamber-prep-board');
   }
 
   /* ==========================================================================
@@ -2054,9 +2126,27 @@ Return STRICT JSON matching this schema:
     stopPrepTimer();
     setPrepInputsLocked(false);
     $('prep-timeup-banner')?.classList.add('hidden');
+    $('prep-editor-card')?.classList.remove('board-expanded');
+    $('chamber-notes-card')?.classList.remove('board-expanded');
     switchView('chamber');
     $('chamber-motion-display').textContent = state.roundMotion;
     $('chamber-ai-rate').value = String(state.aiRate);
+
+    // Populate editable chamber prep role selector (prefer human roles)
+    const humanRoles = state.lineup.filter(id => getSeatController(id) === 'human');
+    const roleList = humanRoles.length ? humanRoles : state.lineup;
+    const sel = $('chamber-prep-role-select');
+    if (sel) {
+      sel.innerHTML = roleList.map(id => `<option value="${id}">${SPEAKER_ROLES[id].name} (${id})</option>`).join('');
+      state.activeChamberPrepRole = state.prepNotes[state.activePrepRole] && roleList.includes(state.activePrepRole)
+        ? state.activePrepRole
+        : roleList[0];
+      sel.value = state.activeChamberPrepRole;
+    }
+    syncChamberPrepBoard();
+    if ($('chamber-flow-board')) $('chamber-flow-board').innerHTML = state.liveFlowNotesHtml || '';
+    switchChamberNoteTab('prep');
+
     applyPhraseBankVisibility();
     if (state.allowPhraseBank) refreshChamberPhrases();
     prepareTurn(0);
@@ -2089,7 +2179,7 @@ Return STRICT JSON matching this schema:
     closePoiModal();
 
     if (idx >= state.lineup.length) {
-      runAdjudication();
+      enterDebateEnded();
       return;
     }
 
@@ -2256,6 +2346,7 @@ Return STRICT JSON matching this schema:
 
   function cleanupTurnTimers() {
     if (state.speechTimerInterval) { clearInterval(state.speechTimerInterval); state.speechTimerInterval = null; }
+    if (state.aiFinishAutoTimer) { clearTimeout(state.aiFinishAutoTimer); state.aiFinishAutoTimer = null; }
     state.aiScheduledPoiTimers.forEach(t => clearTimeout(t));
     state.aiScheduledPoiTimers = [];
   }
@@ -2377,12 +2468,17 @@ Return STRICT JSON matching this schema:
       }
     }
 
+    const ot = computeOvertimePenalty(durationSec, state.speechTotalSec);
     state.speeches[roleId] = {
       roleId,
       controller: 'human',
       speakerName: getSpeakerDisplayName(roleId),
       transcript: finalTranscript || '(No speech text captured)',
+      allottedSec: state.speechTotalSec,
       durationSec,
+      overtimeSec: ot.overtimeSec,
+      overtimePenalty: ot.penalty,
+      overtimeLabel: ot.label,
       wpm,
       deliberatePauses,
       awkwardPauses,
@@ -2464,28 +2560,25 @@ Return STRICT JSON matching this schema:
     $('btn-ai-play-pause').textContent = 'Pause AI';
     $('ai-status-text').textContent = `AI ${SPEAKER_ROLES[roleId].shortName} is speaking...`;
 
+    const isLastSpeaker = state.activeTurnIndex >= state.lineup.length - 1;
+    $('btn-ai-next-speaker').textContent = isLastSpeaker ? 'Finish Debate →' : 'Next Speaker →';
+
     startSpeechClock();
     SpeechSynthEngine.playSentences(state.aiSentences, 0, {
-      onSentence: (idx) => {
+      onSentence: () => {
         renderAiSentences();
         updateSpeechTimerUI();
       },
-      onComplete: () => {
-        $('ai-status-text').textContent = 'AI speech complete. Click "Next Speaker" to proceed.';
-        $('btn-ai-play-pause').textContent = 'Replay';
-        $('btn-ai-raise-poi').disabled = true;
-        if (state.hideAiSubs) $('btn-ai-reveal-after').classList.remove('hidden');
-        if (state.speechTimerInterval) { clearInterval(state.speechTimerInterval); state.speechTimerInterval = null; }
-      }
+      onComplete: () => handleAiSpeechFinished()
     });
   }
 
-  function finishAITurn() {
-    cleanupTurnTimers();
-    SpeechSynthEngine.stop();
+  function saveCurrentAiSpeechRecord() {
     const roleId = state.lineup[state.activeTurnIndex];
+    if (!roleId) return;
     const wc = countWords(state.aiSpeechText);
-    const dur = Math.max(10, state.speechElapsedSec || Math.round((wc / 135) * 60));
+    const dur = Math.max(1, state.speechElapsedSec || Math.round((wc / 135) * 60));
+    const ot = computeOvertimePenalty(dur, state.speechTotalSec);
     const fillerInfo = countFillers(state.aiSpeechText);
     state.speeches[roleId] = {
       roleId,
@@ -2493,7 +2586,11 @@ Return STRICT JSON matching this schema:
       speakerName: getSpeakerDisplayName(roleId),
       transcript: state.aiSpeechText,
       plannedPois: state.aiPlannedPois,
+      allottedSec: state.speechTotalSec,
       durationSec: dur,
+      overtimeSec: ot.overtimeSec,
+      overtimePenalty: ot.penalty,
+      overtimeLabel: ot.label,
       wpm: wc ? Math.round((wc / dur) * 60) : 135,
       deliberatePauses: Math.max(1, Math.floor(state.aiSentences.length / 4)),
       awkwardPauses: 0,
@@ -2504,7 +2601,57 @@ Return STRICT JSON matching this schema:
       geminiVerified: false,
       phraseHits: detectUsedPhrases(state.aiSpeechText)
     };
+  }
+
+  function handleAiSpeechFinished() {
+    // Immediately stop timer and POI triggers when AI finishes speaking
+    if (state.speechTimerInterval) {
+      clearInterval(state.speechTimerInterval);
+      state.speechTimerInterval = null;
+    }
+    state.speechPaused = true;
+    $('btn-ai-play-pause').textContent = 'Replay';
+    $('btn-ai-raise-poi').disabled = true;
+    if (state.hideAiSubs) $('btn-ai-reveal-after').classList.remove('hidden');
+
+    const isLastSpeaker = state.activeTurnIndex >= state.lineup.length - 1;
+    if (isLastSpeaker) {
+      $('ai-status-text').textContent = 'Final speech complete — timer stopped. Ending debate...';
+      saveCurrentAiSpeechRecord();
+      if (state.aiFinishAutoTimer) clearTimeout(state.aiFinishAutoTimer);
+      state.aiFinishAutoTimer = setTimeout(() => {
+        state.aiFinishAutoTimer = null;
+        enterDebateEnded();
+      }, 900);
+    } else {
+      $('ai-status-text').textContent = 'AI speech finished — timer stopped. Click "Next Speaker" to proceed.';
+    }
+  }
+
+  function finishAITurn() {
+    cleanupTurnTimers();
+    SpeechSynthEngine.stop();
+    saveCurrentAiSpeechRecord();
     prepareTurn(state.activeTurnIndex + 1);
+  }
+
+  function enterDebateEnded() {
+    cleanupTurnTimers();
+    stopPrepTimer();
+    SpeechSynthEngine.stop();
+    $('prep-editor-card')?.classList.remove('board-expanded');
+    $('chamber-notes-card')?.classList.remove('board-expanded');
+
+    $('ended-motion-display').textContent = state.roundMotion;
+    const completed = state.lineup.filter(id => Boolean(state.speeches[id]?.transcript)).length;
+    const totalSec = state.lineup.reduce((acc, id) => acc + (state.speeches[id]?.durationSec || 0), 0);
+    const modeLabel = state.mode === 'solo' ? `Solo vs. AI (${state.difficulty})` : '2-Player Pass-and-Play';
+    $('ended-round-stats').innerHTML = `
+      <span class="chip chip-gov">${completed}/${state.lineup.length} Speeches Completed</span>
+      <span class="chip chip-neutral">Total Time: ${fmtTime(totalSec)}</span>
+      <span class="chip chip-neutral">${escapeHtml(modeLabel)}</span>
+    `;
+    switchView('ended');
   }
 
   /* ==========================================================================
@@ -2637,12 +2784,7 @@ Return STRICT JSON matching this schema:
     if (resumeAi) {
       SpeechSynthEngine.playSentences(state.aiSentences, Math.min(state.aiCurrentSentenceIdx + 1, state.aiSentences.length), {
         onSentence: () => { renderAiSentences(); updateSpeechTimerUI(); },
-        onComplete: () => {
-          $('ai-status-text').textContent = 'AI speech complete. Click "Next Speaker" to proceed.';
-          $('btn-ai-play-pause').textContent = 'Replay';
-          $('btn-ai-raise-poi').disabled = true;
-          if (state.hideAiSubs) $('btn-ai-reveal-after').classList.remove('hidden');
-        }
+        onComplete: () => handleAiSpeechFinished()
       });
     } else if (SpeechCaptureEngine.active && !state.speechPaused) {
       SpeechCaptureEngine.resumeRecognition();
@@ -2665,11 +2807,14 @@ Return STRICT JSON matching this schema:
     // Ensure every speaker slot has a record
     state.lineup.forEach(roleId => {
       if (!state.speeches[roleId]) {
+        const ot = computeOvertimePenalty(0, 0);
         state.speeches[roleId] = {
           roleId, controller: getSeatController(roleId),
           speakerName: getSpeakerDisplayName(roleId),
           transcript: '(Speech skipped / not delivered)',
-          durationSec: 0, wpm: 0, deliberatePauses: 0, awkwardPauses: 0,
+          allottedSec: SPEAKER_ROLES[roleId].isReply ? state.replyMinutes * 60 : state.speakMinutes * 60,
+          durationSec: 0, overtimeSec: ot.overtimeSec, overtimePenalty: ot.penalty, overtimeLabel: ot.label,
+          wpm: 0, deliberatePauses: 0, awkwardPauses: 0,
           longestMidStallSec: 0, fillerCount: 0, fillerBreakdown: {},
           noiseNote: 'Speech ended before completion.', geminiVerified: false, phraseHits: []
         };
@@ -2825,11 +2970,13 @@ Return STRICT JSON matching this schema:
           <h4>Delivery &amp; Pause Accuracy Report</h4>
           <div class="delivery-stats-grid">
             <div class="d-stat"><span class="d-stat-label">Speaking Pace</span><span class="d-stat-val" style="color:${wpmColor}">${d.wpm || 0} WPM</span></div>
-            <div class="d-stat"><span class="d-stat-label">Longest Mid-Stall</span><span class="d-stat-val">${(d.longestMidStallSec || 0).toFixed(1)}s</span></div>
+            <div class="d-stat"><span class="d-stat-label">Time / Overtime</span><span class="d-stat-val" style="font-size:0.9rem;">${fmtTime(d.durationSec || 0)} · ${escapeHtml(d.overtimeLabel || computeOvertimePenalty(d.durationSec || 0, d.allottedSec || 0).label)}</span></div>
             <div class="d-stat"><span class="d-stat-label">Deliberate (1.0–2.5s)</span><span class="d-stat-val" style="color:#6ee7b7">${d.deliberatePauses || 0}</span></div>
             <div class="d-stat"><span class="d-stat-label">Awkward Blanks (&gt;3s)</span><span class="d-stat-val" style="color:#fca5a5">${d.awkwardPauses || 0}</span></div>
+            <div class="d-stat"><span class="d-stat-label">Longest Mid-Stall</span><span class="d-stat-val">${(d.longestMidStallSec || 0).toFixed(1)}s</span></div>
+            <div class="d-stat"><span class="d-stat-label">Fillers</span><span class="d-stat-val">${d.fillerCount || 0}</span></div>
           </div>
-          <p class="small"><strong>Fillers (${d.fillerCount || 0}):</strong> ${escapeHtml(fillers)}</p>
+          <p class="small"><strong>Filler Breakdown:</strong> ${escapeHtml(fillers)}</p>
           <p class="small muted" style="margin-top:0.25rem;">${d.geminiVerified ? '✓ Gemini audio-verified transcript & pauses.' : ''} ${escapeHtml(d.noiseNote || '')}</p>
         </div>
       </div>
@@ -2855,6 +3002,50 @@ Return STRICT JSON matching this schema:
         <div class="transcript-box">${escapeHtml(d.transcript || '')}</div>
       </div>
     `;
+  }
+
+  function exportDebateRundown() {
+    const lines = [
+      `# ASPAR Debate Rundown`,
+      ``,
+      `- **Motion:** ${state.roundMotion}`,
+      `- **Date:** ${new Date().toISOString().slice(0, 10)}`,
+      `- **Mode:** ${state.mode === 'solo' ? `Solo vs. AI (${state.difficulty})` : '2-Player Pass-and-Play'}`,
+      `- **Lineup:** ${state.lineup.join(' → ')}`,
+      ``
+    ];
+    if (state.adjudication) {
+      lines.push(
+        `## Verdict`,
+        `- **Winner:** ${state.adjudication.winner} (Gov ${state.adjudication.govTeamScore} vs. Opp ${state.adjudication.oppTeamScore})`,
+        `- **RFD:** ${state.adjudication.summaryRfd}`,
+        ``
+      );
+    }
+    lines.push(`## Speeches & Transcripts`);
+    state.lineup.forEach((roleId, i) => {
+      const r = SPEAKER_ROLES[roleId];
+      const d = state.speeches[roleId] || {};
+      const ot = computeOvertimePenalty(d.durationSec || 0, d.allottedSec || 0);
+      lines.push(
+        `### ${i + 1}. ${r.name} (${roleId}) — ${d.speakerName || roleId}`,
+        `- **Time:** ${fmtTime(d.durationSec || 0)} (${ot.label}) | **WPM:** ${d.wpm || 0} | **Deliberate Pauses:** ${d.deliberatePauses || 0} | **Awkward Blanks (>3s):** ${d.awkwardPauses || 0} | **Fillers:** ${d.fillerCount || 0}`,
+        `- **Phrase Hits:** ${(d.phraseHits || []).map(p => p.id).join(', ') || 'None'}`,
+        ``,
+        `> ${(d.transcript || '(No transcript recorded)').replace(/\n+/g, ' ')}`,
+        ``
+      );
+    });
+    const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `aspar-debate-rundown-${new Date().toISOString().slice(0, 10)}.md`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    showToast('Debate rundown saved!', 'ok');
   }
 
   function exportMarkdownReport() {
@@ -2980,17 +3171,26 @@ Return STRICT JSON matching this schema:
 
   function renderDrawerNotes(roleId) {
     const r = SPEAKER_ROLES[roleId];
-    const notes = state.prepNotes[roleId] || { top3: ['', '', ''], fields: {} };
+    const notes = state.prepNotes[roleId] || { top3: ['', '', ''], html: '', fontSize: '15px' };
+    state.prepNotes[roleId] = notes;
     const top3Html = (state.allowPhraseBank && notes.top3.filter(Boolean).length)
       ? `<div class="top3-box"><div class="small"><strong>Top 3 Corner Phrases</strong></div><ol class="tips-list">${notes.top3.filter(Boolean).map(t => `<li>${escapeHtml(t)}</li>`).join('')}</ol></div>`
       : '';
-    const secHtml = r.noteSections.map(s => `
-      <div class="bp-field-card" style="margin-bottom:0.5rem;">
-        <div class="small"><strong>${escapeHtml(s.label)}</strong></div>
-        <div class="small muted" style="white-space:pre-wrap;margin-top:0.25rem;">${escapeHtml(notes.fields[s.key] || '(No notes written yet)')}</div>
-      </div>
-    `).join('');
-    $('drawer-notes-content').innerHTML = top3Html + secHtml;
+    const html = `
+      ${top3Html}
+      <div class="private-note-hint">Private notes — not graded (only your spoken speech is judged).</div>
+      <div id="drawer-prep-board" class="rich-note-board chamber-note-board" contenteditable="true" role="textbox" aria-multiline="true" data-placeholder="Edit your ${escapeHtml(r.shortName)} notes freely (optional)..."></div>
+    `;
+    $('drawer-notes-content').innerHTML = html;
+    const board = $('drawer-prep-board');
+    if (board) {
+      board.innerHTML = notes.html || '';
+      board.style.fontSize = notes.fontSize || '15px';
+      board.oninput = () => {
+        notes.html = board.innerHTML === '<br>' ? '' : board.innerHTML;
+        if (state.activeChamberPrepRole === roleId) syncChamberPrepBoard();
+      };
+    }
   }
 
   /* ==========================================================================
@@ -3293,6 +3493,84 @@ Return STRICT JSON matching this schema:
     $('prep-phrase-search').addEventListener('input', refreshPrepPhrases);
     $('btn-prep-to-chamber').addEventListener('click', enterChamber);
 
+    // Rich-text formatting toolbars (Prep & Chamber) — prevent blur so mobile/desktop keep selection
+    const bindToolbar = (toolbarId, getTargetFn) => {
+      const tb = $(toolbarId);
+      if (!tb) return;
+      tb.querySelectorAll('.toolbar-btn[data-cmd]').forEach(btn => {
+        btn.addEventListener('mousedown', (e) => e.preventDefault());
+        btn.addEventListener('click', () => {
+          const target = getTargetFn();
+          if (!target || target.contentEditable === 'false') return;
+          target.focus();
+          try { document.execCommand(btn.dataset.cmd, false, null); } catch {}
+          target.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+      });
+    };
+    bindToolbar('prep-editor-toolbar', () => $('prep-note-board'));
+    bindToolbar('chamber-editor-toolbar', () => getActiveChamberBoard());
+
+    $('prep-font-size')?.addEventListener('change', (e) => {
+      const size = e.target.value;
+      const board = $('prep-note-board');
+      if (board) board.style.fontSize = size;
+      if (state.prepNotes[state.activePrepRole]) state.prepNotes[state.activePrepRole].fontSize = size;
+    });
+    $('chamber-note-font-size')?.addEventListener('change', (e) => {
+      const size = e.target.value;
+      const board = getActiveChamberBoard();
+      if (board) board.style.fontSize = size;
+      if (state.activeChamberNoteTab === 'prep' && state.prepNotes[state.activeChamberPrepRole]) {
+        state.prepNotes[state.activeChamberPrepRole].fontSize = size;
+      }
+    });
+
+    $('btn-prep-insert-bp')?.addEventListener('click', () => {
+      if (state.prepLocked) return;
+      const r = SPEAKER_ROLES[state.activePrepRole];
+      const board = $('prep-note-board');
+      if (!r || !board) return;
+      const template = r.noteSections.map(s => `<div><strong>${escapeHtml(s.label)}</strong></div><ul><li></li></ul>`).join('');
+      board.innerHTML += (board.innerHTML ? '<br/>' : '') + template;
+      board.dispatchEvent(new Event('input', { bubbles: true }));
+      board.focus();
+    });
+
+    $('btn-prep-expand-board')?.addEventListener('click', () => {
+      const card = $('prep-editor-card');
+      const expanded = card.classList.toggle('board-expanded');
+      $('btn-prep-expand-board').textContent = expanded ? '✕ Collapse' : '⤢ Expand';
+    });
+
+    $('btn-chamber-expand-board')?.addEventListener('click', () => {
+      const card = $('chamber-notes-card');
+      const expanded = card.classList.toggle('board-expanded');
+      $('btn-chamber-expand-board').textContent = expanded ? '✕ Collapse' : '⤢ Expand';
+    });
+
+    // Chamber editable prep & live flow tabs + 2-way sync
+    $('tab-chamber-prep')?.addEventListener('click', () => switchChamberNoteTab('prep'));
+    $('tab-chamber-flow')?.addEventListener('click', () => switchChamberNoteTab('flow'));
+    $('chamber-prep-role-select')?.addEventListener('change', (e) => {
+      state.activeChamberPrepRole = e.target.value;
+      syncChamberPrepBoard();
+    });
+    $('chamber-prep-board')?.addEventListener('input', (e) => {
+      const roleId = state.activeChamberPrepRole;
+      if (!roleId) return;
+      if (!state.prepNotes[roleId]) state.prepNotes[roleId] = { top3: ['', '', ''], html: '', fontSize: '15px' };
+      state.prepNotes[roleId].html = e.target.innerHTML === '<br>' ? '' : e.target.innerHTML;
+    });
+    $('chamber-flow-board')?.addEventListener('input', (e) => {
+      state.liveFlowNotesHtml = e.target.innerHTML === '<br>' ? '' : e.target.innerHTML;
+    });
+
+    // Debate Ended screen buttons
+    $('btn-ended-check-results')?.addEventListener('click', runAdjudication);
+    $('btn-ended-save-rundown')?.addEventListener('click', exportDebateRundown);
+    $('btn-ended-new-round')?.addEventListener('click', () => switchView('setup'));
+
     // Chamber controls
     $('btn-turn-ready').addEventListener('click', beginActiveTurn);
     $('btn-chamber-notes').addEventListener('click', () => openChamberDrawer('notes'));
@@ -3341,11 +3619,7 @@ Return STRICT JSON matching this schema:
         if (!state.speechTimerInterval) startSpeechClock();
         SpeechSynthEngine.playSentences(state.aiSentences, startIdx, {
           onSentence: () => { renderAiSentences(); updateSpeechTimerUI(); },
-          onComplete: () => {
-            $('ai-status-text').textContent = 'AI speech complete.';
-            $('btn-ai-play-pause').textContent = 'Replay';
-            if (state.hideAiSubs) $('btn-ai-reveal-after').classList.remove('hidden');
-          }
+          onComplete: () => handleAiSpeechFinished()
         });
       }
     });
@@ -3422,6 +3696,10 @@ Return STRICT JSON matching this schema:
         $('playbook-modal').classList.add('hidden');
         $('advanced-modal').classList.add('hidden');
         $('motion-modal').classList.add('hidden');
+        $('prep-editor-card')?.classList.remove('board-expanded');
+        if ($('btn-prep-expand-board')) $('btn-prep-expand-board').textContent = '⤢ Expand';
+        $('chamber-notes-card')?.classList.remove('board-expanded');
+        if ($('btn-chamber-expand-board')) $('btn-chamber-expand-board').textContent = '⤢ Expand';
         closeChamberDrawer();
       }
     });
@@ -3488,7 +3766,8 @@ Return STRICT JSON matching this schema:
     module.exports = {
       CORE_FRAMEWORKS, SPEAKER_ROLES, PHRASE_BANK, LOGICAL_FALLACIES, MOTIONS_BANK,
       GeminiClient, OfflineEngine, normalizeModelName,
-      buildLineupOrder, computeProtectedSeconds, detectUsedPhrases, classifyPauseGap, countFillers
+      buildLineupOrder, computeProtectedSeconds, computeOvertimePenalty,
+      detectUsedPhrases, classifyPauseGap, countFillers
     };
   }
 })();
