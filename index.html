@@ -152,6 +152,7 @@
       <div id="prep-timeup-banner" class="timeup-banner hidden" role="status" aria-live="assertive">
         Prep Time Up — Entering Chamber...
       </div>
+      <div id="prep-preload-status" class="prep-preload-pill hidden" role="status" aria-live="polite"></div>
 
       <div class="prep-layout" id="prep-layout">
         <div class="prep-main-pad card">
@@ -857,9 +858,36 @@
             </button>
           </div>
 
+          <div class="field">
+            <label for="ai-tts-engine">Voice Engine</label>
+            <select id="ai-tts-engine">
+              <option value="kokoro" selected>Neural Human Voice (Kokoro Local AI — Recommended)</option>
+              <option value="browser">Browser SpeechSynthesis (Instant / Offline)</option>
+            </select>
+          </div>
+
+          <div class="field" id="kokoro-voice-wrap">
+            <label for="kokoro-voice-select">Neural Voice (Local AI — Runs in Browser)</label>
+            <div class="voice-preview-row">
+              <select id="kokoro-voice-select">
+                <option value="am_adam" selected>Adam (Male, US — Default)</option>
+                <option value="am_michael">Michael (Male, US)</option>
+                <option value="am_fenrir">Fenrir (Male, US — Deep)</option>
+                <option value="am_liam">Liam (Male, US)</option>
+                <option value="af_heart">Heart (Female, US)</option>
+                <option value="af_bella">Bella (Female, US)</option>
+                <option value="af_sky">Sky (Female, US)</option>
+                <option value="bf_emma">Emma (Female, UK)</option>
+                <option value="bm_george">George (Male, UK)</option>
+              </select>
+              <button type="button" id="btn-preview-voice" class="btn btn-sm btn-secondary" title="Preview selected voice">▶ Test</button>
+            </div>
+            <div id="kokoro-status-text" class="muted small">Runs 100% locally on your GPU/CPU &amp; works offline after first load (tap ▶ Test once while online to cache the ~86 MB model).</div>
+          </div>
+
           <div class="voice-controls-grid">
-            <div class="field">
-              <label for="ai-voice-select">AI Voice (SpeechSynthesis)</label>
+            <div class="field hidden" id="browser-voice-wrap">
+              <label for="ai-voice-select">Browser Voice (SpeechSynthesis)</label>
               <select id="ai-voice-select">
                 <option value="">Default English Voice</option>
               </select>

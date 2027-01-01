@@ -452,6 +452,25 @@
   const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
   const PRESET_MODELS = ['gemini-3.5-flash-lite', 'gemini-2.5-pro'];
 
+  const KOKORO_CDN_URL = 'https://cdn.jsdelivr.net/npm/kokoro-js@1.2.1/dist/kokoro.web.js';
+  const KOKORO_MODEL_ID = 'onnx-community/Kokoro-82M-v1.0-ONNX';
+  const KOKORO_VOICE_LABELS = {
+    am_adam: 'Adam',
+    am_michael: 'Michael',
+    am_fenrir: 'Fenrir',
+    am_liam: 'Liam',
+    af_heart: 'Heart',
+    af_bella: 'Bella',
+    af_sky: 'Sky',
+    bf_emma: 'Emma',
+    bm_george: 'George'
+  };
+
+  function shouldPregenerateAiSeat(lineup, idx, getControllerFn) {
+    if (!Array.isArray(lineup) || idx !== 0 || lineup.length === 0) return false;
+    return getControllerFn(lineup[0]) === 'ai';
+  }
+
   function normalizeModelName(raw) {
     const cleaned = String(raw || '').trim().replace(/^models\//i, '');
     if (!cleaned || cleaned.toLowerCase() === 'gemini-2.5-flash') {
@@ -473,6 +492,9 @@
     difficulty: 'college', // 'hs' | 'college' | 'pro'
     aiVoiceUri: '',
     aiRate: 1.0,
+    ttsEngine: 'kokoro', // 'kokoro' | 'browser'
+    kokoroVoice: 'am_adam',
+    pregenAi: null, // { roleId, motion, difficulty, speechText, plannedPois, sentences, audioUrls: Map<number, string> }
     hideAiSubs: false,
     allowPhraseBank: true,
 
@@ -902,7 +924,12 @@ Start with "This House would", "This House believes", or "This House regrets". R
 
       const phraseSample = PHRASE_BANK.filter((_, i) => i % 2 === 0).slice(0, 10).map(p => `"${p.text}"`).join('; ');
 
-      const sys = `You are an Asian Parliamentary (ASPAR) debater delivering a live spoken speech in a tournament.
+      const sys = `You are a sharp, charismatic university debater speaking LIVE in an Asian Parliamentary (ASPAR) round — NOT reading a stiff essay.
+Sound genuinely human:
+- Use natural contractions ("don't", "can't", "that's", "here's", "we're", "it's", "won't").
+- Mix short, punchy sentences with clear explanations so your pacing breathes naturally when read aloud.
+- Talk directly to the judge and opponent using conversational rhetoric ("Look at what actually happens...", "Ask yourself honestly...", "Picture a student sitting in class...").
+- Avoid robotic essay-speak like "My first constructive point is...", "Furthermore, studies consistently show...", or "In conclusion, therefore we proudly oppose."
 Rules:
 - Strictly use AREL (Assertion → Reasoning → Evidence/Example → Link Back) for constructive points.
 - Strictly use T-B-B-T (They said → But → Because → Therefore) for rebuttals.
@@ -1713,6 +1740,227 @@ Return STRICT JSON matching this schema:
     }
   };
 
+  /* Local Neural TTS Engine (kokoro-js — same engine as Perchance Text-to-Audiobook, Adam default) */
+  const KokoroEngine = {
+    tts: null,
+    loadPromise: null,
+    loading: false,
+    failed: false,
+    currentAudio: null,
+    runId: 0,
+    activeChunkUrls: new Map(),
+
+    setStatus(msg) {
+      const s1 = $('kokoro-status-text');
+      if (s1) s1.textContent = msg;
+      const s2 = $('prep-preload-status');
+      if (s2 && state.view === 'prep') {
+        s2.textContent = msg;
+        s2.classList.remove('hidden');
+      }
+    },
+
+    async ensureLoaded(onStatus) {
+      if (this.tts) return this.tts;
+      if (this.failed) return null;
+      if (this.loadPromise) return this.loadPromise;
+
+      const report = (m) => {
+        this.setStatus(m);
+        if (onStatus) onStatus(m);
+      };
+
+      this.loading = true;
+      const voiceLabel = KOKORO_VOICE_LABELS[state.kokoroVoice] || state.kokoroVoice;
+      report(`Loading local neural voice (${voiceLabel})… first download caches in browser.`);
+
+      this.loadPromise = (async () => {
+        try {
+          const mod = await import(KOKORO_CDN_URL);
+          const KokoroTTS = mod?.KokoroTTS;
+          if (!KokoroTTS) throw new Error('KokoroTTS export not found');
+
+          const hasWebGpu = typeof navigator !== 'undefined' && 'gpu' in navigator;
+          if (hasWebGpu) {
+            try {
+              report(`Initializing ${voiceLabel} on WebGPU…`);
+              this.tts = await KokoroTTS.from_pretrained(KOKORO_MODEL_ID, { dtype: 'q8', device: 'webgpu' });
+            } catch {
+              report(`WebGPU unavailable — loading ${voiceLabel} on WASM (CPU)…`);
+              this.tts = await KokoroTTS.from_pretrained(KOKORO_MODEL_ID, { dtype: 'q8', device: 'wasm' });
+            }
+          } else {
+            report(`Loading ${voiceLabel} locally (WASM)…`);
+            this.tts = await KokoroTTS.from_pretrained(KOKORO_MODEL_ID, { dtype: 'q8', device: 'wasm' });
+          }
+
+          this.loading = false;
+          report(`✓ ${voiceLabel} neural voice ready (cached locally — works offline too!).`);
+          return this.tts;
+        } catch (err) {
+          this.loading = false;
+          this.failed = true;
+          this.loadPromise = null;
+          report(`Neural voice unavailable (${err?.message || 'offline'}) — using browser SpeechSynthesis fallback.`);
+          return null;
+        }
+      })();
+
+      return this.loadPromise;
+    },
+
+    async generateChunkUrl(text, voice) {
+      const tts = await this.ensureLoaded();
+      if (!tts) return null;
+      const clean = String(text || '').trim();
+      if (!clean) return null;
+      const audio = await tts.generate(clean, { voice: voice || state.kokoroVoice || 'am_adam', speed: 1.0 });
+      const blob = audio.toBlob();
+      return URL.createObjectURL(blob);
+    },
+
+    setPlaybackRate(rate) {
+      if (this.currentAudio) {
+        this.currentAudio.playbackRate = Math.max(0.7, Math.min(1.8, Number(rate) || 1.0));
+      }
+    },
+
+    revokeUrlMap(map) {
+      if (!map || typeof URL === 'undefined' || !URL.revokeObjectURL) return;
+      for (const val of map.values()) {
+        if (typeof val === 'string' && val.startsWith('blob:')) {
+          try { URL.revokeObjectURL(val); } catch {}
+        }
+      }
+    },
+
+    stop() {
+      this.runId++;
+      if (this.currentAudio) {
+        try { this.currentAudio.pause(); this.currentAudio.currentTime = 0; } catch {}
+        this.currentAudio = null;
+      }
+      state.aiIsPlaying = false;
+      $('ai-sound-wave')?.classList.remove('playing');
+    },
+
+    async speakOne(text, rate = state.aiRate) {
+      if (!String(text || '').trim()) return;
+      this.stop();
+      const myRun = this.runId;
+      if (!this.tts) {
+        // Fall back immediately to browser speech if Kokoro isn't warmed yet so POIs feel snappy
+        return SpeechSynthEngine.speakOne(text, rate);
+      }
+      try {
+        const url = await this.generateChunkUrl(text, state.kokoroVoice);
+        if (!url || myRun !== this.runId) return;
+        await new Promise((resolve) => {
+          const el = new Audio(url);
+          el.playbackRate = Math.max(0.7, Math.min(1.8, Number(rate) || 1.0));
+          this.currentAudio = el;
+          el.onended = () => { try { URL.revokeObjectURL(url); } catch {} resolve(); };
+          el.onerror = () => { try { URL.revokeObjectURL(url); } catch {} resolve(); };
+          el.play().catch(() => resolve());
+        });
+      } catch {
+        return SpeechSynthEngine.speakOne(text, rate);
+      }
+    },
+
+    async playSentences(sentences, startIdx = 0, { onSentence, onComplete, pregenUrls } = {}) {
+      this.stop();
+      const myRun = this.runId;
+      const tts = await this.ensureLoaded();
+      if (!tts || myRun !== this.runId) {
+        if (!tts && myRun === this.runId) {
+          showToast('Neural voice unavailable — switched to browser SpeechSynthesis.', 'warn', 3500);
+          SpeechSynthEngine.playSentences(sentences, startIdx, { onSentence, onComplete });
+        }
+        return;
+      }
+
+      state.aiIsPlaying = true;
+      state.aiIsPaused = false;
+      $('ai-sound-wave')?.classList.add('playing');
+
+      const cache = new Map();
+      if (pregenUrls && pregenUrls instanceof Map) {
+        for (const [k, v] of pregenUrls.entries()) {
+          if (v) cache.set(k, Promise.resolve(v));
+        }
+      }
+
+      const getChunk = (i) => {
+        if (i < 0 || i >= sentences.length) return Promise.resolve(null);
+        if (!cache.has(i)) {
+          cache.set(i, this.generateChunkUrl(sentences[i], state.kokoroVoice).catch(() => null));
+        }
+        return cache.get(i);
+      };
+
+      const step = async (idx) => {
+        if (myRun !== this.runId) return;
+        if (idx >= sentences.length) {
+          state.aiIsPlaying = false;
+          $('ai-sound-wave')?.classList.remove('playing');
+          if (onComplete) onComplete();
+          return;
+        }
+
+        // Look-ahead synthesize next 2 chunks in background while current plays
+        getChunk(idx + 1);
+        getChunk(idx + 2);
+
+        const url = await getChunk(idx);
+        if (myRun !== this.runId) return;
+        state.aiCurrentSentenceIdx = idx;
+        if (onSentence) onSentence(idx);
+
+        if (!url) {
+          step(idx + 1);
+          return;
+        }
+
+        await new Promise((resolve) => {
+          const el = new Audio(url);
+          el.playbackRate = Math.max(0.7, Math.min(1.8, Number(state.aiRate) || 1.0));
+          this.currentAudio = el;
+          el.onended = () => resolve();
+          el.onerror = () => resolve();
+          el.play().catch(() => resolve());
+        });
+
+        if (myRun === this.runId) step(idx + 1);
+      };
+
+      step(startIdx);
+    }
+  };
+
+  /* Unified AI Voice Facade */
+  const VoiceEngine = {
+    stop() {
+      KokoroEngine.stop();
+      SpeechSynthEngine.stop();
+    },
+    setRate(rate) {
+      KokoroEngine.setPlaybackRate(rate);
+    },
+    speakOne(text, rate = state.aiRate) {
+      if (state.ttsEngine === 'kokoro' && KokoroEngine.tts && !KokoroEngine.failed) {
+        return KokoroEngine.speakOne(text, rate);
+      }
+      return SpeechSynthEngine.speakOne(text, rate);
+    },
+    playSentences(sentences, startIdx = 0, opts = {}) {
+      if (state.ttsEngine === 'kokoro' && !KokoroEngine.failed) {
+        return KokoroEngine.playSentences(sentences, startIdx, opts);
+      }
+      return SpeechSynthEngine.playSentences(sentences, startIdx, opts);
+    }
+  };
+
   /* ==========================================================================
      9. UI NAVIGATION & SETUP VIEW
      ========================================================================== */
@@ -1825,9 +2073,12 @@ Return STRICT JSON matching this schema:
     }
     if ($('summary-ai-pill')) {
       const hideSubs = Boolean($('toggle-hide-ai-subs')?.checked ?? state.hideAiSubs);
+      const voiceTag = state.ttsEngine === 'kokoro'
+        ? (KOKORO_VOICE_LABELS[state.kokoroVoice] || 'Adam')
+        : 'Browser TTS';
       $('summary-ai-pill').textContent = state.mode === 'pvp'
         ? 'Pass-and-Play Mode'
-        : `AI: ${diffLabel} · ${hideSubs ? 'Listening Mode' : 'Subtitles On'}`;
+        : `AI: ${diffLabel} · ${voiceTag} · ${hideSubs ? 'Listening' : 'Subs On'}`;
     }
     if ($('summary-phrases-pill')) {
       const allow = $('toggle-allow-phrases') ? $('toggle-allow-phrases').checked : state.allowPhraseBank;
@@ -1931,6 +2182,10 @@ Return STRICT JSON matching this schema:
     state.allowPhraseBank = $('toggle-allow-phrases') ? $('toggle-allow-phrases').checked : true;
     state.aiRate = Number($('ai-rate-slider').value) || 1.0;
     state.aiVoiceUri = $('ai-voice-select').value || '';
+    state.ttsEngine = $('ai-tts-engine')?.value || 'kokoro';
+    state.kokoroVoice = $('kokoro-voice-select')?.value || 'am_adam';
+    if (state.pregenAi?.audioUrls) KokoroEngine.revokeUrlMap(state.pregenAi.audioUrls);
+    state.pregenAi = null;
 
     state.roundMotion = getActiveMotion();
     state.lineup = order;
@@ -2055,6 +2310,7 @@ Return STRICT JSON matching this schema:
     applyPhraseBankVisibility();
     setPrepInputsLocked(false);
     if (state.allowPhraseBank) refreshPrepPhrases();
+    preloadDuringPrep();
 
     // Start prep countdown
     stopPrepTimer();
@@ -2079,6 +2335,77 @@ Return STRICT JSON matching this schema:
         }, 1000);
       }
     }, 1000);
+  }
+
+  async function preloadDuringPrep() {
+    const pill = $('prep-preload-status');
+    const hasAi = state.mode === 'solo' && state.lineup.some(id => getSeatController(id) === 'ai');
+    if (!hasAi) {
+      pill?.classList.add('hidden');
+      return;
+    }
+
+    const voiceLabel = KOKORO_VOICE_LABELS[state.kokoroVoice] || state.kokoroVoice;
+    // 1. Warm up Kokoro neural model in background
+    if (state.ttsEngine === 'kokoro' && !KokoroEngine.failed) {
+      if (pill) { pill.textContent = `Warming up ${voiceLabel} neural voice in background…`; pill.classList.remove('hidden'); }
+      await KokoroEngine.ensureLoaded((msg) => {
+        if (pill && state.view === 'prep') pill.textContent = msg;
+      });
+    }
+
+    // 2. Pre-generate opening speaker ONLY if seat 0 is AI (never pre-generate rebuttal seats!)
+    if (!shouldPregenerateAiSeat(state.lineup, 0, getSeatController)) return;
+    const roleId = state.lineup[0];
+    const motion = state.roundMotion;
+    const difficulty = state.difficulty;
+
+    if (pill && state.view === 'prep') {
+      pill.textContent = `Pre-generating opening AI ${SPEAKER_ROLES[roleId].shortName} speech…`;
+      pill.classList.remove('hidden');
+    }
+
+    let result;
+    if (GeminiClient.hasKey()) {
+      try {
+        result = await GeminiClient.generateAISpeech({
+          roleId, motion, difficulty,
+          speakingMinutes: SPEAKER_ROLES[roleId].isReply ? state.replyMinutes : state.speakMinutes,
+          priorSpeeches: []
+        });
+      } catch {
+        result = OfflineEngine.generateAISpeech({ roleId, motion, difficulty });
+      }
+    } else {
+      result = OfflineEngine.generateAISpeech({ roleId, motion, difficulty });
+    }
+
+    const speechText = sanitizeSpokenSpeech(result.speechText || '');
+    const sentences = splitSentences(speechText);
+    const audioUrls = new Map();
+    state.pregenAi = {
+      roleId, motion, difficulty,
+      speechText,
+      plannedPois: Array.isArray(result.plannedPois) ? result.plannedPois : [],
+      sentences,
+      audioUrls
+    };
+
+    // Pre-synthesize first 3 sentence chunks so opening playback starts instantaneously
+    if (state.ttsEngine === 'kokoro' && KokoroEngine.tts && sentences.length) {
+      const preCount = Math.min(3, sentences.length);
+      for (let i = 0; i < preCount; i++) {
+        if (state.view !== 'prep' && state.view !== 'chamber') break;
+        if (state.pregenAi?.motion !== motion) break;
+        try {
+          const url = await KokoroEngine.generateChunkUrl(sentences[i], state.kokoroVoice);
+          if (url) audioUrls.set(i, url);
+        } catch { break; }
+      }
+    }
+    if (pill && state.view === 'prep') {
+      pill.textContent = `✓ Opening AI ${SPEAKER_ROLES[roleId].shortName} & ${voiceLabel} voice ready!`;
+    }
   }
 
   function refreshPrepPhrases() {
@@ -2263,7 +2590,7 @@ Return STRICT JSON matching this schema:
 
   function prepareTurn(idx) {
     cleanupTurnTimers();
-    SpeechSynthEngine.stop();
+    VoiceEngine.stop();
     closePoiModal();
 
     if (idx >= state.lineup.length) {
@@ -2662,27 +2989,45 @@ Return STRICT JSON matching this schema:
     syncAiSubtitleModeUI();
 
     $('ai-loading-spinner').classList.remove('hidden');
-    $('ai-status-text').textContent = GeminiClient.hasKey()
-      ? `Generating ${SPEAKER_ROLES[roleId].name} (${state.difficulty.toUpperCase()}) speech via Gemini...`
-      : `Preparing offline structured ${SPEAKER_ROLES[roleId].name} speech...`;
 
-    const priorSpeeches = state.lineup.slice(0, state.activeTurnIndex).map(id => state.speeches[id]).filter(Boolean);
+    // Reuse pre-generated opening AI speech ONLY if seat 0 matches motion & difficulty
+    let pregenUrls = null;
+    const canReuse = state.activeTurnIndex === 0
+      && state.pregenAi
+      && state.pregenAi.roleId === roleId
+      && state.pregenAi.motion === state.roundMotion
+      && state.pregenAi.difficulty === state.difficulty;
+
     let result;
-    if (GeminiClient.hasKey()) {
-      try {
-        result = await GeminiClient.generateAISpeech({
-          roleId,
-          motion: state.roundMotion,
-          difficulty: state.difficulty,
-          speakingMinutes: SPEAKER_ROLES[roleId].isReply ? state.replyMinutes : state.speakMinutes,
-          priorSpeeches
-        });
-      } catch (err) {
-        showToast(`Gemini speech gen failed (${err.message}). Using offline AI fallback.`, 'warn', 4500);
+    if (canReuse) {
+      $('ai-status-text').textContent = `Using pre-generated ${SPEAKER_ROLES[roleId].name} speech…`;
+      result = {
+        speechText: state.pregenAi.speechText,
+        plannedPois: state.pregenAi.plannedPois
+      };
+      pregenUrls = state.pregenAi.audioUrls;
+    } else {
+      $('ai-status-text').textContent = GeminiClient.hasKey()
+        ? `Generating ${SPEAKER_ROLES[roleId].name} (${state.difficulty.toUpperCase()}) speech via Gemini...`
+        : `Preparing offline structured ${SPEAKER_ROLES[roleId].name} speech...`;
+
+      const priorSpeeches = state.lineup.slice(0, state.activeTurnIndex).map(id => state.speeches[id]).filter(Boolean);
+      if (GeminiClient.hasKey()) {
+        try {
+          result = await GeminiClient.generateAISpeech({
+            roleId,
+            motion: state.roundMotion,
+            difficulty: state.difficulty,
+            speakingMinutes: SPEAKER_ROLES[roleId].isReply ? state.replyMinutes : state.speakMinutes,
+            priorSpeeches
+          });
+        } catch (err) {
+          showToast(`Gemini speech gen failed (${err.message}). Using offline AI fallback.`, 'warn', 4500);
+          result = OfflineEngine.generateAISpeech({ roleId, motion: state.roundMotion, difficulty: state.difficulty });
+        }
+      } else {
         result = OfflineEngine.generateAISpeech({ roleId, motion: state.roundMotion, difficulty: state.difficulty });
       }
-    } else {
-      result = OfflineEngine.generateAISpeech({ roleId, motion: state.roundMotion, difficulty: state.difficulty });
     }
 
     $('ai-loading-spinner').classList.add('hidden');
@@ -2693,13 +3038,17 @@ Return STRICT JSON matching this schema:
 
     $('btn-ai-play-pause').disabled = false;
     $('btn-ai-play-pause').textContent = 'Pause AI';
-    $('ai-status-text').textContent = `AI ${SPEAKER_ROLES[roleId].shortName} is speaking...`;
+    const voiceLabel = state.ttsEngine === 'kokoro' && !KokoroEngine.failed
+      ? (KOKORO_VOICE_LABELS[state.kokoroVoice] || 'Adam')
+      : 'Browser';
+    $('ai-status-text').textContent = `AI ${SPEAKER_ROLES[roleId].shortName} (${voiceLabel}) is speaking...`;
 
     const isLastSpeaker = state.activeTurnIndex >= state.lineup.length - 1;
     $('btn-ai-next-speaker').textContent = isLastSpeaker ? 'Finish Debate →' : 'Next Speaker →';
 
     startSpeechClock();
-    SpeechSynthEngine.playSentences(state.aiSentences, 0, {
+    VoiceEngine.playSentences(state.aiSentences, 0, {
+      pregenUrls,
       onSentence: () => {
         renderAiSentences();
         updateSpeechTimerUI();
@@ -2765,7 +3114,7 @@ Return STRICT JSON matching this schema:
 
   function finishAITurn() {
     cleanupTurnTimers();
-    SpeechSynthEngine.stop();
+    VoiceEngine.stop();
     saveCurrentAiSpeechRecord();
     prepareTurn(state.activeTurnIndex + 1);
   }
@@ -2773,7 +3122,7 @@ Return STRICT JSON matching this schema:
   function enterDebateEnded() {
     cleanupTurnTimers();
     stopPrepTimer();
-    SpeechSynthEngine.stop();
+    VoiceEngine.stop();
     $('prep-editor-card')?.classList.remove('board-expanded');
     $('chamber-notes-card')?.classList.remove('board-expanded');
 
@@ -2869,13 +3218,13 @@ Return STRICT JSON matching this schema:
         BellEngine.ring(1);
         resumeAfterPoi();
       });
-      if (speakIt) await SpeechSynthEngine.speakOne(poiText, state.aiRate);
+      if (speakIt) await VoiceEngine.speakOne(poiText, state.aiRate);
     };
 
     $('btn-poi-decline').onclick = () => declineIncomingPoi(false);
 
     $('btn-poi-done').onclick = () => {
-      SpeechSynthEngine.stop();
+      VoiceEngine.stop();
       resumeAfterPoi();
     };
   }
@@ -2893,7 +3242,7 @@ Return STRICT JSON matching this schema:
     state.aiHumanPoisTaken++;
     state.poiActive = true;
     state.poiOfferPending = false;
-    SpeechSynthEngine.stop(); // Stop AI immediately so it focuses on the question
+    VoiceEngine.stop(); // Stop AI immediately so it focuses on the question
     updatePoiButtonStates();
     const roleId = state.lineup[state.activeTurnIndex];
 
@@ -2942,7 +3291,7 @@ Return STRICT JSON matching this schema:
       }
 
       $('poi-ai-reply-box').textContent = `AI Response: ${reply}`;
-      await SpeechSynthEngine.speakOne(reply, state.aiRate);
+      await VoiceEngine.speakOne(reply, state.aiRate);
       setTimeout(() => resumeAfterPoi(true), 600);
     };
 
@@ -2954,7 +3303,8 @@ Return STRICT JSON matching this schema:
     startPoiCooldown();
     if (resumeAi) {
       $('ai-status-text').textContent = 'AI resuming speech...';
-      SpeechSynthEngine.playSentences(state.aiSentences, Math.min(state.aiCurrentSentenceIdx + 1, state.aiSentences.length), {
+      VoiceEngine.playSentences(state.aiSentences, Math.min(state.aiCurrentSentenceIdx + 1, state.aiSentences.length), {
+        pregenUrls: state.pregenAi?.roleId === state.lineup[state.activeTurnIndex] ? state.pregenAi.audioUrls : null,
         onSentence: () => { renderAiSentences(); updateSpeechTimerUI(); },
         onComplete: () => handleAiSpeechFinished()
       });
@@ -2969,7 +3319,7 @@ Return STRICT JSON matching this schema:
 
   async function runAdjudication() {
     cleanupTurnTimers();
-    SpeechSynthEngine.stop();
+    VoiceEngine.stop();
     if (SpeechCaptureEngine.active) await SpeechCaptureEngine.stop();
 
     switchView('adjudication');
@@ -3468,7 +3818,9 @@ Return STRICT JSON matching this schema:
       if (state.view !== 'setup' && !confirm('Return to Setup and end the current session?')) return;
       stopPrepTimer();
       cleanupTurnTimers();
-      SpeechSynthEngine.stop();
+      VoiceEngine.stop();
+      if (state.pregenAi?.audioUrls) KokoroEngine.revokeUrlMap(state.pregenAi.audioUrls);
+      state.pregenAi = null;
       if (SpeechCaptureEngine.active) await SpeechCaptureEngine.stop();
       switchView('setup');
     });
@@ -3534,11 +3886,50 @@ Return STRICT JSON matching this schema:
       });
     });
 
-    // Voice, Rate, Subtitles, Phrase Bank & PvP Names
+    // Voice Engine, Kokoro Neural Voice, Rate, Subtitles, Phrase Bank & PvP Names
+    const syncVoiceEngineFields = () => {
+      const isKokoro = ($('ai-tts-engine')?.value || 'kokoro') === 'kokoro';
+      $('kokoro-voice-wrap')?.classList.toggle('hidden', !isKokoro);
+      $('browser-voice-wrap')?.classList.toggle('hidden', isKokoro);
+    };
+    $('ai-tts-engine')?.addEventListener('change', (e) => {
+      state.ttsEngine = e.target.value;
+      syncVoiceEngineFields();
+      updateArenaSummary();
+    });
+    $('kokoro-voice-select')?.addEventListener('change', (e) => {
+      state.kokoroVoice = e.target.value;
+      updateArenaSummary();
+    });
+    $('btn-preview-voice')?.addEventListener('click', async () => {
+      const btn = $('btn-preview-voice');
+      const sample = "The real question in this round isn't what sounds good on paper; it's what actually works in real life.";
+      btn.disabled = true;
+      btn.textContent = 'Loading…';
+      try {
+        if (state.ttsEngine === 'kokoro' && !KokoroEngine.failed) {
+          await KokoroEngine.ensureLoaded();
+          if (KokoroEngine.tts) {
+            btn.textContent = 'Playing…';
+            await KokoroEngine.speakOne(sample, state.aiRate);
+          } else {
+            await SpeechSynthEngine.speakOne(sample, state.aiRate);
+          }
+        } else {
+          btn.textContent = 'Playing…';
+          await SpeechSynthEngine.speakOne(sample, state.aiRate);
+        }
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '▶ Test';
+      }
+    });
+    syncVoiceEngineFields();
     $('ai-voice-select').addEventListener('change', (e) => { state.aiVoiceUri = e.target.value; });
     $('ai-rate-slider').addEventListener('input', (e) => {
       state.aiRate = Number(e.target.value);
       $('ai-rate-value').textContent = `${state.aiRate.toFixed(2)}×`;
+      VoiceEngine.setRate(state.aiRate);
     });
     $('toggle-hide-ai-subs').addEventListener('change', (e) => {
       state.hideAiSubs = e.target.checked;
@@ -3797,7 +4188,7 @@ Return STRICT JSON matching this schema:
     // AI speech controls
     $('btn-ai-play-pause').addEventListener('click', () => {
       if (state.aiIsPlaying) {
-        SpeechSynthEngine.stop();
+        VoiceEngine.stop();
         state.aiIsPaused = true;
         state.speechPaused = true;
         $('btn-ai-play-pause').textContent = 'Resume AI';
@@ -3810,7 +4201,8 @@ Return STRICT JSON matching this schema:
         $('btn-ai-play-pause').textContent = 'Pause AI';
         $('ai-status-text').textContent = 'AI speaking...';
         if (!state.speechTimerInterval) startSpeechClock();
-        SpeechSynthEngine.playSentences(state.aiSentences, startIdx, {
+        VoiceEngine.playSentences(state.aiSentences, startIdx, {
+          pregenUrls: state.pregenAi?.roleId === state.lineup[state.activeTurnIndex] ? state.pregenAi.audioUrls : null,
           onSentence: () => { renderAiSentences(); updateSpeechTimerUI(); },
           onComplete: () => handleAiSpeechFinished()
         });
@@ -3830,6 +4222,7 @@ Return STRICT JSON matching this schema:
       state.aiRate = Number(e.target.value);
       $('ai-rate-slider').value = String(state.aiRate);
       $('ai-rate-value').textContent = `${state.aiRate.toFixed(2)}×`;
+      VoiceEngine.setRate(state.aiRate);
     });
     $('btn-ai-next-speaker').addEventListener('click', finishAITurn);
 
@@ -4023,7 +4416,8 @@ Return STRICT JSON matching this schema:
       GeminiClient, OfflineEngine, normalizeModelName,
       buildLineupOrder, computeProtectedSeconds, computeOvertimePenalty,
       detectUsedPhrases, detectVoicePoiDecline, classifyPauseGap,
-      countFillers, mergeFillerCounts, sanitizeSpokenSpeech, normalizeBallot
+      countFillers, mergeFillerCounts, sanitizeSpokenSpeech, normalizeBallot,
+      shouldPregenerateAiSeat
     };
   }
 })();

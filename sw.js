@@ -3,7 +3,8 @@
    Uses strictly relative ./ paths so offline caching works under any subpath.
    ============================================================================ */
 
-const CACHE_NAME = 'aspar-chamber-v7';
+const CACHE_NAME = 'aspar-chamber-v9';
+const KOKORO_CACHE = 'aspar-kokoro-v1'; // Separate persistent cache so app updates never wipe the ~86 MB voice model
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -26,7 +27,7 @@ self.addEventListener('activate', (event) => {
     caches.keys()
       .then((keys) => Promise.all(
         keys
-          .filter((key) => key !== CACHE_NAME)
+          .filter((key) => key !== CACHE_NAME && key !== KOKORO_CACHE)
           .map((key) => caches.delete(key))
       ))
       .then(() => self.clients.claim())
@@ -88,6 +89,28 @@ self.addEventListener('fetch', (event) => {
             return new Response('', { status: 504, statusText: 'Offline' });
           });
       })
+    );
+    return;
+  }
+
+  // Kokoro local neural TTS (script + WASM + ONNX model weights): cache persistently for 100% offline use
+  const isKokoroAsset = url.hostname === 'cdn.jsdelivr.net'
+    || url.hostname === 'huggingface.co'
+    || url.hostname.endsWith('.hf.co')
+    || url.hostname.endsWith('.huggingface.co');
+  if (isKokoroAsset && !req.headers.has('range')) {
+    event.respondWith(
+      caches.open(KOKORO_CACHE).then((cache) =>
+        cache.match(req).then((cached) => {
+          if (cached) return cached;
+          return fetch(req).then((resp) => {
+            if (resp && resp.status === 200) {
+              cache.put(req, resp.clone()).catch(() => {});
+            }
+            return resp;
+          }).catch(() => new Response('', { status: 504, statusText: 'Voice asset unavailable offline' }));
+        })
+      )
     );
     return;
   }
