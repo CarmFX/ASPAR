@@ -471,6 +471,7 @@
     aiVoiceUri: '',
     aiRate: 1.0,
     hideAiSubs: false,
+    allowPhraseBank: true,
 
     motionCategory: 'All',
     selectedMotion: MOTIONS_BANK[0].text,
@@ -494,6 +495,8 @@
     prepRemainingSec: 300,
     prepRunning: false,
     prepInterval: null,
+    prepAutoEnterTimer: null,
+    prepLocked: false,
 
     // Chamber timer & bell state
     bellMuted: false,
@@ -938,6 +941,7 @@ Role & Framework Rules to audit strictly:
 - Whips (GW/OW): ZERO new constructive arguments allowed!
 - Reply (OR/GR): Calm judge tone, NO new arguments/examples/rebuttals.
 - Motion Loyalty: Flag if a speaker softened the motion or undercut their own side's burden.
+- Grade strictly on the spoken transcript and audio/delivery metrics provided. Private prep notes and flow notes are never graded.
 
 Check for these EXACT 7 Logical Fallacies across ALL speeches:
 ${fallaciesStr}`;
@@ -1642,13 +1646,79 @@ Return STRICT JSON matching this schema:
 
   function updateMotionPreview() {
     const custom = $('custom-motion-input').value.trim();
+    const catEl = $('selected-motion-cat');
+    const txtEl = $('selected-motion-text');
     if (custom) {
-      $('selected-motion-cat').textContent = 'Custom Motion';
-      $('selected-motion-text').textContent = custom;
+      catEl.textContent = 'Custom Motion';
+      txtEl.innerHTML = formatMotionHeadline(custom);
     } else {
       const m = MOTIONS_BANK.find(x => x.text === state.selectedMotion) || MOTIONS_BANK[0];
-      $('selected-motion-cat').textContent = m.cat;
-      $('selected-motion-text').textContent = m.text;
+      catEl.textContent = m.cat;
+      txtEl.innerHTML = formatMotionHeadline(m.text);
+    }
+  }
+
+  function formatMotionHeadline(motionText) {
+    const safe = escapeHtml(motionText);
+    return safe.replace(/^(This House (?:would|believes|regrets|prefers)(?: that)?\s+)(.+)$/i,
+      (_, prefix, rest) => `${prefix}<span class="motion-accent">${rest}</span>`
+    );
+  }
+
+  function updateArenaSummary() {
+    const order = buildLineupOrder(state.selectedSeats);
+    const govRoles = order.filter(id => SPEAKER_ROLES[id].side === 'gov');
+    const oppRoles = order.filter(id => SPEAKER_ROLES[id].side === 'opp');
+    const diffLabel = { hs: 'High School', college: 'College', pro: 'Pro' }[state.difficulty] || 'College';
+
+    const describeSide = (roles, side) => {
+      if (!roles.length) return { name: 'No seat selected', sub: 'Open Advanced to choose' };
+      const first = SPEAKER_ROLES[roles[0]];
+      const names = roles.map(r => SPEAKER_ROLES[r].shortName).join(' · ');
+      if (state.mode === 'pvp') {
+        const pName = side === 'gov' ? ($('input-pvp-gov')?.value.trim() || state.pvpNames.gov) : ($('input-pvp-opp')?.value.trim() || state.pvpNames.opp);
+        return { name: pName, sub: `${names} · ${first.blueprint}` };
+      }
+      const hasHuman = roles.some(r => getSeatController(r) === 'human');
+      const hasAi = roles.some(r => getSeatController(r) === 'ai');
+      const tag = hasHuman && hasAi ? 'Mixed' : (hasAi ? `AI · ${diffLabel}` : 'You');
+      return { name: `${names} (${tag})`, sub: `${side === 'gov' ? 'Defends Motion' : 'Opposes Motion'} · ${first.blueprint}` };
+    };
+
+    const g = describeSide(govRoles, 'gov');
+    const o = describeSide(oppRoles, 'opp');
+    if ($('matchup-gov-summary')) $('matchup-gov-summary').textContent = g.name;
+    if ($('matchup-gov-sub')) $('matchup-gov-sub').textContent = g.sub;
+    if ($('matchup-opp-summary')) $('matchup-opp-summary').textContent = o.name;
+    if ($('matchup-opp-sub')) $('matchup-opp-sub').textContent = o.sub;
+
+    const s = state.selectedSeats;
+    let presetName = 'Custom';
+    if (s.PM && s.LO && !s.DPM && !s.DLO && !s.GW && !s.OW && !s.REPLY) presetName = '1v1 Duel';
+    else if (s.PM && s.LO && s.DPM && s.DLO && !s.GW && !s.OW && !s.REPLY) presetName = '2v2';
+    else if (s.PM && s.LO && s.DPM && s.DLO && s.GW && s.OW && s.REPLY) presetName = '3v3 ASPAR';
+
+    if ($('matchup-format-pill')) {
+      $('matchup-format-pill').textContent = `${state.mode === 'pvp' ? '2-Player' : 'Solo vs. AI'} · ${presetName}`;
+    }
+    if ($('summary-order-pill')) {
+      $('summary-order-pill').textContent = order.length ? `Order: ${order.join(' → ')}` : 'Order: None';
+    }
+    if ($('summary-timers-pill')) {
+      const pm = Number($('input-prep-mins')?.value ?? state.prepMinutes);
+      const sm = Number($('input-speak-mins')?.value ?? state.speakMinutes);
+      const rm = Number($('input-reply-mins')?.value ?? state.replyMinutes);
+      $('summary-timers-pill').textContent = `Prep ${pm}m · Speak ${sm}m${s.REPLY ? ` · Reply ${rm}m` : ''}`;
+    }
+    if ($('summary-ai-pill')) {
+      const hideSubs = Boolean($('toggle-hide-ai-subs')?.checked ?? state.hideAiSubs);
+      $('summary-ai-pill').textContent = state.mode === 'pvp'
+        ? 'Pass-and-Play Mode'
+        : `AI: ${diffLabel} · ${hideSubs ? 'Listening Mode' : 'Subtitles On'}`;
+    }
+    if ($('summary-phrases-pill')) {
+      const allow = $('toggle-allow-phrases') ? $('toggle-allow-phrases').checked : state.allowPhraseBank;
+      $('summary-phrases-pill').textContent = allow ? 'Phrase Bank: On' : 'Strict Mode (No Phrase Bank)';
     }
   }
 
@@ -1707,6 +1777,7 @@ Return STRICT JSON matching this schema:
       const arrow = i < order.length - 1 ? '<span class="order-arrow">→</span>' : '';
       return `<span class="order-chip ${r.side}">${i + 1}. ${r.shortName} (${ctrl})</span>${arrow}`;
     }).join('');
+    updateArenaSummary();
   }
 
   function updatePoiRulePreview() {
@@ -1715,6 +1786,7 @@ Return STRICT JSON matching this schema:
     const prot = computeProtectedSeconds(speakMins, false);
     const rule = speakMins >= 7 ? '1 min rule (≥7m speech)' : '15% auto-scaled rule (<7m speech)';
     $('poi-rule-preview').innerHTML = `<strong>${speakMins}-min substantive speeches:</strong> Protected first &amp; last <strong>${fmtTime(prot)}</strong> (${rule}). Open POIs: ${fmtTime(prot)} → ${fmtTime(speakMins * 60 - prot)}.<br/><strong>${replyMins}-min Reply speeches:</strong> 100% Protected (no POIs).`;
+    updateArenaSummary();
   }
 
   function initPrepNotesForLineup() {
@@ -1745,6 +1817,7 @@ Return STRICT JSON matching this schema:
     state.speakMinutes = Math.max(1, Number($('input-speak-mins').value) || 5);
     state.replyMinutes = Math.max(1, Number($('input-reply-mins').value) || 3);
     state.hideAiSubs = $('toggle-hide-ai-subs').checked;
+    state.allowPhraseBank = $('toggle-allow-phrases') ? $('toggle-allow-phrases').checked : true;
     state.aiRate = Number($('ai-rate-slider').value) || 1.0;
     state.aiVoiceUri = $('ai-voice-select').value || '';
 
@@ -1822,16 +1895,47 @@ Return STRICT JSON matching this schema:
     });
   }
 
+  function applyPhraseBankVisibility() {
+    const allow = Boolean(state.allowPhraseBank);
+    $('btn-prep-phrases')?.classList.toggle('hidden', !allow);
+    $('prep-top3-box')?.classList.toggle('hidden', !allow);
+    $('prep-phrase-drawer')?.classList.toggle('hidden', !allow);
+    $('prep-layout')?.classList.toggle('drawer-collapsed', !allow);
+    $('btn-chamber-phrases')?.classList.toggle('hidden', !allow);
+    $('tab-drawer-phrases')?.classList.toggle('hidden', !allow);
+    if (!allow) {
+      $('drawer-phrases-pane')?.classList.add('hidden');
+      $('drawer-notes-pane')?.classList.remove('hidden');
+    }
+  }
+
+  function setPrepInputsLocked(locked) {
+    state.prepLocked = Boolean(locked);
+    const prepView = $('view-prep');
+    if (prepView) {
+      prepView.querySelectorAll('textarea, input').forEach(el => {
+        el.disabled = state.prepLocked;
+      });
+    }
+    ['btn-prep-toggle', 'btn-prep-plus1', 'btn-prep-fill-starter', 'btn-prep-to-chamber'].forEach(id => {
+      const btn = $(id);
+      if (btn) btn.disabled = state.prepLocked;
+    });
+  }
+
   function enterPrepRoom() {
     switchView('prep');
     $('prep-motion-display').textContent = state.roundMotion;
+    $('prep-timeup-banner')?.classList.add('hidden');
     const humanRoles = state.lineup.filter(r => getSeatController(r) === 'human');
     const tabRoles = humanRoles.length ? humanRoles : state.lineup;
     state.activePrepRole = tabRoles[0];
 
     renderPrepTabs(tabRoles);
     renderPrepRolePad(state.activePrepRole);
-    refreshPrepPhrases();
+    applyPhraseBankVisibility();
+    setPrepInputsLocked(false);
+    if (state.allowPhraseBank) refreshPrepPhrases();
 
     // Start prep countdown
     stopPrepTimer();
@@ -1841,13 +1945,19 @@ Return STRICT JSON matching this schema:
     updatePrepClockDisplay();
     state.prepInterval = setInterval(() => {
       if (!state.prepRunning) return;
-      state.prepRemainingSec--;
+      state.prepRemainingSec = Math.max(0, state.prepRemainingSec - 1);
       updatePrepClockDisplay();
       if (state.prepRemainingSec === 60) showToast('1 minute of Prep Time left!', 'warn');
       if (state.prepRemainingSec <= 0) {
         stopPrepTimer();
         BellEngine.ring(2);
-        showToast('Prep Time complete! Ready for the Debate Chamber.', 'warn', 5000);
+        setPrepInputsLocked(true);
+        $('prep-timeup-banner')?.classList.remove('hidden');
+        showToast('Prep Time Up — Entering Chamber...', 'warn', 2200);
+        state.prepAutoEnterTimer = setTimeout(() => {
+          state.prepAutoEnterTimer = null;
+          enterChamber();
+        }, 1000);
       }
     }, 1000);
   }
@@ -1883,6 +1993,7 @@ Return STRICT JSON matching this schema:
   function stopPrepTimer() {
     state.prepRunning = false;
     if (state.prepInterval) { clearInterval(state.prepInterval); state.prepInterval = null; }
+    if (state.prepAutoEnterTimer) { clearTimeout(state.prepAutoEnterTimer); state.prepAutoEnterTimer = null; }
   }
 
   function renderPrepTabs(tabRoles) {
@@ -1928,6 +2039,7 @@ Return STRICT JSON matching this schema:
 
     box.querySelectorAll('textarea').forEach((ta, i) => {
       const secKey = r.noteSections[i].key;
+      ta.disabled = Boolean(state.prepLocked);
       ta.addEventListener('focus', () => { state.lastFocusedNoteEl = ta; });
       ta.addEventListener('input', () => { notes.fields[secKey] = ta.value; });
     });
@@ -1940,10 +2052,13 @@ Return STRICT JSON matching this schema:
 
   function enterChamber() {
     stopPrepTimer();
+    setPrepInputsLocked(false);
+    $('prep-timeup-banner')?.classList.add('hidden');
     switchView('chamber');
     $('chamber-motion-display').textContent = state.roundMotion;
     $('chamber-ai-rate').value = String(state.aiRate);
-    refreshChamberPhrases();
+    applyPhraseBankVisibility();
+    if (state.allowPhraseBank) refreshChamberPhrases();
     prepareTurn(0);
   }
 
@@ -2837,9 +2952,10 @@ Return STRICT JSON matching this schema:
   }
 
   function openChamberDrawer(tab = 'notes') {
+    const safeTab = (!state.allowPhraseBank && tab === 'phrases') ? 'notes' : tab;
     $('chamber-drawer-backdrop').classList.remove('hidden');
     $('chamber-drawer').classList.remove('hidden');
-    switchDrawerTab(tab);
+    switchDrawerTab(safeTab);
 
     // Populate note role dropdown
     const sel = $('drawer-note-role');
@@ -2855,16 +2971,17 @@ Return STRICT JSON matching this schema:
   }
 
   function switchDrawerTab(tab) {
-    $('tab-drawer-notes').classList.toggle('active', tab === 'notes');
-    $('tab-drawer-phrases').classList.toggle('active', tab === 'phrases');
-    $('drawer-notes-pane').classList.toggle('hidden', tab !== 'notes');
-    $('drawer-phrases-pane').classList.toggle('hidden', tab !== 'phrases');
+    const safeTab = (!state.allowPhraseBank && tab === 'phrases') ? 'notes' : tab;
+    $('tab-drawer-notes').classList.toggle('active', safeTab === 'notes');
+    $('tab-drawer-phrases').classList.toggle('active', safeTab === 'phrases');
+    $('drawer-notes-pane').classList.toggle('hidden', safeTab !== 'notes');
+    $('drawer-phrases-pane').classList.toggle('hidden', safeTab !== 'phrases');
   }
 
   function renderDrawerNotes(roleId) {
     const r = SPEAKER_ROLES[roleId];
     const notes = state.prepNotes[roleId] || { top3: ['', '', ''], fields: {} };
-    const top3Html = notes.top3.filter(Boolean).length
+    const top3Html = (state.allowPhraseBank && notes.top3.filter(Boolean).length)
       ? `<div class="top3-box"><div class="small"><strong>Top 3 Corner Phrases</strong></div><ol class="tips-list">${notes.top3.filter(Boolean).map(t => `<li>${escapeHtml(t)}</li>`).join('')}</ol></div>`
       : '';
     const secHtml = r.noteSections.map(s => `
@@ -3040,16 +3157,43 @@ Return STRICT JSON matching this schema:
         document.querySelectorAll('.diff-card').forEach(c => c.classList.remove('selected'));
         card.classList.add('selected');
         state.difficulty = card.dataset.diff;
+        updateArenaSummary();
       });
     });
 
-    // Voice & Rate
+    // Voice, Rate, Subtitles, Phrase Bank & PvP Names
     $('ai-voice-select').addEventListener('change', (e) => { state.aiVoiceUri = e.target.value; });
     $('ai-rate-slider').addEventListener('input', (e) => {
       state.aiRate = Number(e.target.value);
       $('ai-rate-value').textContent = `${state.aiRate.toFixed(2)}×`;
     });
-    $('toggle-hide-ai-subs').addEventListener('change', (e) => { state.hideAiSubs = e.target.checked; });
+    $('toggle-hide-ai-subs').addEventListener('change', (e) => {
+      state.hideAiSubs = e.target.checked;
+      updateArenaSummary();
+    });
+    $('toggle-allow-phrases').addEventListener('change', (e) => {
+      state.allowPhraseBank = e.target.checked;
+      updateArenaSummary();
+    });
+    ['input-pvp-gov', 'input-pvp-opp'].forEach(id => {
+      $(id).addEventListener('input', updateArenaSummary);
+    });
+
+    // Advanced Settings & Motion Popups
+    const openAdvanced = () => $('advanced-modal').classList.remove('hidden');
+    const closeAdvanced = () => { $('advanced-modal').classList.add('hidden'); updateArenaSummary(); };
+    $('btn-open-advanced-modal').addEventListener('click', openAdvanced);
+    $('btn-close-advanced-modal').addEventListener('click', closeAdvanced);
+    $('btn-done-advanced-modal').addEventListener('click', closeAdvanced);
+    document.querySelectorAll('[data-open-advanced="true"]').forEach(el => {
+      el.addEventListener('click', openAdvanced);
+    });
+
+    const openMotionModal = () => $('motion-modal').classList.remove('hidden');
+    const closeMotionModal = () => { $('motion-modal').classList.add('hidden'); updateMotionPreview(); };
+    $('btn-open-motion-modal').addEventListener('click', openMotionModal);
+    $('btn-close-motion-modal').addEventListener('click', closeMotionModal);
+    $('btn-done-motion-modal').addEventListener('click', closeMotionModal);
 
     // Motions
     document.querySelectorAll('.cat-chip').forEach(chip => {
@@ -3269,13 +3413,15 @@ Return STRICT JSON matching this schema:
     $('btn-practice-again').addEventListener('click', () => switchView('setup'));
 
     // Close modals on backdrop click or Escape
-    ['api-modal', 'playbook-modal'].forEach(id => {
+    ['api-modal', 'playbook-modal', 'advanced-modal', 'motion-modal'].forEach(id => {
       $(id).addEventListener('click', (e) => { if (e.target.id === id) $(id).classList.add('hidden'); });
     });
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
         $('api-modal').classList.add('hidden');
         $('playbook-modal').classList.add('hidden');
+        $('advanced-modal').classList.add('hidden');
+        $('motion-modal').classList.add('hidden');
         closeChamberDrawer();
       }
     });
@@ -3320,6 +3466,7 @@ Return STRICT JSON matching this schema:
     renderLineupUI();
     renderMotionsDropdown();
     updatePoiRulePreview();
+    updateArenaSummary();
     SpeechSynthEngine.loadVoices();
     if ('speechSynthesis' in window) {
       speechSynthesis.onvoiceschanged = () => SpeechSynthEngine.loadVoices();
@@ -3340,7 +3487,7 @@ Return STRICT JSON matching this schema:
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
       CORE_FRAMEWORKS, SPEAKER_ROLES, PHRASE_BANK, LOGICAL_FALLACIES, MOTIONS_BANK,
-      GeminiClient, normalizeModelName,
+      GeminiClient, OfflineEngine, normalizeModelName,
       buildLineupOrder, computeProtectedSeconds, detectUsedPhrases, classifyPauseGap, countFillers
     };
   }
