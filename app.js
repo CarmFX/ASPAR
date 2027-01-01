@@ -2738,10 +2738,19 @@ Return STRICT JSON matching this schema:
     }, 250);
   }
 
+  function stopPoiDictation(statusText = '') {
+    if (state.poiRecognition) {
+      try { state.poiRecognition.onend = null; state.poiRecognition.onerror = null; state.poiRecognition.abort(); } catch {}
+      state.poiRecognition = null;
+    }
+    state.poiDictating = false;
+    if ($('btn-poi-mic-toggle')) $('btn-poi-mic-toggle').textContent = 'Dictate POI (Mic)';
+    if (statusText && $('poi-mic-status')) $('poi-mic-status').textContent = statusText;
+  }
+
   function closePoiModal() {
     if (state.poiTimerInterval) { clearInterval(state.poiTimerInterval); state.poiTimerInterval = null; }
-    if (state.poiRecognition) { try { state.poiRecognition.stop(); } catch {} state.poiRecognition = null; }
-    state.poiDictating = false;
+    stopPoiDictation('');
     state.poiOfferPending = false;
     state.poiActive = false;
     $('poi-modal').classList.add('hidden');
@@ -2834,6 +2843,7 @@ Return STRICT JSON matching this schema:
     });
 
     $('btn-poi-submit').onclick = async () => {
+      stopPoiDictation('');
       const poiText = $('poi-human-input').value.trim();
       if (!poiText) {
         showToast('Enter or dictate your POI first.', 'warn');
@@ -3750,37 +3760,99 @@ Return STRICT JSON matching this schema:
     });
     $('btn-ai-next-speaker').addEventListener('click', finishAITurn);
 
-    // POI Mic Dictation
-    $('btn-poi-mic-toggle').addEventListener('click', () => {
-      if (state.poiDictating) {
-        try { state.poiRecognition?.stop(); } catch {}
-        state.poiDictating = false;
-        $('btn-poi-mic-toggle').textContent = 'Dictate POI (Mic)';
-        $('poi-mic-status').textContent = 'Stopped';
-        return;
-      }
+    // POI Mic Dictation (with en-PH -> en-US fallback, error surfacing & mic-route cleanup)
+    const startPoiDictation = (lang = 'en-PH', isRetry = false) => {
       const SR = SpeechCaptureEngine.getSpeechRecognitionCtor();
       if (!SR) {
-        $('poi-mic-status').textContent = 'SpeechRecognition unavailable — type above.';
+        $('poi-mic-status').textContent = 'SpeechRecognition unavailable in this browser — please use Chrome/Edge or type above.';
         return;
       }
+
+      // Free any active SpeechRecognition or SpeechSynthesis before claiming mic route
+      if (SpeechCaptureEngine.recognition) {
+        try { SpeechCaptureEngine.recognition.abort(); } catch {}
+      }
+      if ('speechSynthesis' in window) {
+        try { speechSynthesis.cancel(); } catch {}
+      }
+      stopPoiDictation('');
+
+      const baseText = $('poi-human-input').value.trim();
+      let retryScheduled = false;
       const rec = new SR();
-      rec.lang = 'en-PH';
+      rec.lang = lang;
+      rec.continuous = true;
       rec.interimResults = true;
+
+      rec.onstart = () => {
+        state.poiDictating = true;
+        $('btn-poi-mic-toggle').textContent = 'Stop Dictation';
+        $('poi-mic-status').textContent = `Listening (${lang})… speak your POI now`;
+      };
+
       rec.onresult = (ev) => {
         let txt = '';
         for (let i = 0; i < ev.results.length; i++) txt += ev.results[i][0].transcript + ' ';
-        $('poi-human-input').value = txt.trim();
+        const spoken = txt.trim();
+        $('poi-human-input').value = baseText ? `${baseText} ${spoken}`.trim() : spoken;
       };
+
+      rec.onerror = (e) => {
+        const code = e?.error || 'unknown';
+        if ((code === 'language-not-supported' || code === 'aborted') && lang === 'en-PH' && !isRetry) {
+          retryScheduled = true;
+          $('poi-mic-status').textContent = 'Switching POI mic to en-US…';
+          setTimeout(() => {
+            if (state.poiActive && !$('poi-human-ask-state').classList.contains('hidden')) {
+              startPoiDictation('en-US', true);
+            }
+          }, 200);
+          return;
+        }
+        if (code === 'not-allowed' || code === 'service-not-allowed') {
+          $('poi-mic-status').textContent = 'Mic permission blocked — allow microphone in browser settings (lock icon) or type your POI.';
+        } else if (code === 'audio-capture') {
+          $('poi-mic-status').textContent = 'No microphone detected — check your mic or type your POI.';
+        } else if (code === 'network') {
+          $('poi-mic-status').textContent = 'Browser speech-to-text requires internet — type your POI below.';
+        } else if (code === 'no-speech') {
+          $('poi-mic-status').textContent = 'No speech detected yet — speak closer to the mic or tap again.';
+        } else {
+          $('poi-mic-status').textContent = `Mic error: ${code} — you can still type your POI.`;
+        }
+      };
+
       rec.onend = () => {
+        if (retryScheduled) return;
         state.poiDictating = false;
         $('btn-poi-mic-toggle').textContent = 'Dictate POI (Mic)';
       };
+
       state.poiRecognition = rec;
       state.poiDictating = true;
       $('btn-poi-mic-toggle').textContent = 'Stop Dictation';
-      $('poi-mic-status').textContent = 'Listening (en-PH)...';
-      try { rec.start(); } catch {}
+      $('poi-mic-status').textContent = `Starting mic (${lang})…`;
+
+      try {
+        rec.start();
+      } catch (err) {
+        if (!isRetry) {
+          retryScheduled = true;
+          setTimeout(() => startPoiDictation(lang, true), 220);
+        } else {
+          state.poiDictating = false;
+          $('btn-poi-mic-toggle').textContent = 'Dictate POI (Mic)';
+          $('poi-mic-status').textContent = `Could not start mic: ${err?.message || 'unknown error'} — type your POI above.`;
+        }
+      }
+    };
+
+    $('btn-poi-mic-toggle').addEventListener('click', () => {
+      if (state.poiDictating) {
+        stopPoiDictation('Stopped');
+        return;
+      }
+      startPoiDictation('en-PH', false);
     });
 
     // Adjudication actions
