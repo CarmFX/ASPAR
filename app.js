@@ -446,6 +446,17 @@
     MODEL: 'aspar_gemini_model'
   };
 
+  const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
+  const PRESET_MODELS = ['gemini-3.5-flash-lite', 'gemini-2.5-pro'];
+
+  function normalizeModelName(raw) {
+    const cleaned = String(raw || '').trim().replace(/^models\//i, '');
+    if (!cleaned || cleaned.toLowerCase() === 'gemini-2.5-flash') {
+      return DEFAULT_MODEL;
+    }
+    return cleaned;
+  }
+
   /* ==========================================================================
      2. APPLICATION STATE
      ========================================================================== */
@@ -691,13 +702,22 @@
       try { return (localStorage.getItem(STORAGE_KEYS.API_KEY) || '').trim(); } catch { return ''; }
     },
     getModel() {
-      try { return localStorage.getItem(STORAGE_KEYS.MODEL) || 'gemini-2.5-flash'; } catch { return 'gemini-2.5-flash'; }
+      try {
+        const raw = localStorage.getItem(STORAGE_KEYS.MODEL);
+        const normalized = normalizeModelName(raw);
+        if (raw && raw.trim().replace(/^models\//i, '').toLowerCase() === 'gemini-2.5-flash') {
+          localStorage.setItem(STORAGE_KEYS.MODEL, DEFAULT_MODEL);
+        }
+        return normalized;
+      } catch {
+        return DEFAULT_MODEL;
+      }
     },
     saveSettings(key, model) {
       try {
         if (key) localStorage.setItem(STORAGE_KEYS.API_KEY, key.trim());
         else localStorage.removeItem(STORAGE_KEYS.API_KEY);
-        localStorage.setItem(STORAGE_KEYS.MODEL, model || 'gemini-2.5-flash');
+        localStorage.setItem(STORAGE_KEYS.MODEL, normalizeModelName(model));
       } catch { /* ignore storage errors */ }
     },
     hasKey() {
@@ -2862,9 +2882,34 @@ Return STRICT JSON matching this schema:
 
   function wireEvents() {
     // Topbar
+    const syncCustomModelField = () => {
+      const isCustom = $('api-model-select').value === 'custom';
+      $('api-custom-model-wrap').classList.toggle('hidden', !isCustom);
+      return isCustom;
+    };
+    const getModalSelectedModel = () => {
+      const sel = $('api-model-select').value;
+      if (sel === 'custom') {
+        return normalizeModelName($('api-custom-model-input').value);
+      }
+      return normalizeModelName(sel);
+    };
+
+    $('api-model-select').addEventListener('change', () => {
+      if (syncCustomModelField()) $('api-custom-model-input').focus();
+    });
+
     $('btn-open-api-modal').addEventListener('click', () => {
       $('api-key-input').value = GeminiClient.getApiKey();
-      $('api-model-select').value = GeminiClient.getModel();
+      const curModel = GeminiClient.getModel();
+      if (PRESET_MODELS.includes(curModel)) {
+        $('api-model-select').value = curModel;
+        $('api-custom-model-input').value = '';
+      } else {
+        $('api-model-select').value = 'custom';
+        $('api-custom-model-input').value = curModel;
+      }
+      syncCustomModelField();
       $('api-test-result').classList.add('hidden');
       $('api-modal').classList.remove('hidden');
     });
@@ -2876,27 +2921,35 @@ Return STRICT JSON matching this schema:
       $('btn-toggle-key-vis').textContent = show ? 'Hide' : 'Show';
     });
     $('btn-api-save').addEventListener('click', () => {
-      GeminiClient.saveSettings($('api-key-input').value.trim(), $('api-model-select').value);
+      const isCustom = $('api-model-select').value === 'custom';
+      const customRaw = $('api-custom-model-input').value.trim();
+      if (isCustom && !customRaw) {
+        showToast(`No custom model entered — falling back to ${DEFAULT_MODEL}.`, 'warn');
+      }
+      GeminiClient.saveSettings($('api-key-input').value.trim(), getModalSelectedModel());
       updateApiStatusUI();
       $('api-modal').classList.add('hidden');
-      showToast(GeminiClient.hasKey() ? 'Gemini API settings saved locally!' : 'API key cleared — offline fallback active.', 'ok');
+      showToast(GeminiClient.hasKey() ? `Gemini API settings saved (${GeminiClient.getModel()})!` : 'API key cleared — offline fallback active.', 'ok');
     });
     $('btn-api-clear').addEventListener('click', () => {
       $('api-key-input').value = '';
-      GeminiClient.saveSettings('', $('api-model-select').value);
+      GeminiClient.saveSettings('', getModalSelectedModel());
       updateApiStatusUI();
       $('api-test-result').classList.add('hidden');
       showToast('API key removed from localStorage.', 'ok');
     });
     $('btn-api-test').addEventListener('click', async () => {
       const key = $('api-key-input').value.trim();
-      const model = $('api-model-select').value;
+      const model = getModalSelectedModel();
       const box = $('api-test-result');
       box.classList.remove('hidden', 'ok', 'err');
       if (!key) {
         box.classList.add('err');
         box.textContent = 'Paste your Google AI Studio API key first.';
         return;
+      }
+      if ($('api-model-select').value === 'custom' && !$('api-custom-model-input').value.trim()) {
+        showToast(`No custom model entered — testing ${DEFAULT_MODEL}.`, 'warn');
       }
       const prevKey = GeminiClient.getApiKey();
       const prevModel = GeminiClient.getModel();
@@ -3287,6 +3340,7 @@ Return STRICT JSON matching this schema:
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
       CORE_FRAMEWORKS, SPEAKER_ROLES, PHRASE_BANK, LOGICAL_FALLACIES, MOTIONS_BANK,
+      GeminiClient, normalizeModelName,
       buildLineupOrder, computeProtectedSeconds, detectUsedPhrases, classifyPauseGap, countFillers
     };
   }

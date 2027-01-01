@@ -762,9 +762,16 @@
         <div class="field">
           <label for="api-model-select">Gemini Model</label>
           <select id="api-model-select">
-            <option value="gemini-2.5-flash">gemini-2.5-flash (Recommended — Fast &amp; Audio-capable)</option>
+            <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Recommended — Fast &amp; Audio-capable)</option>
             <option value="gemini-2.5-pro">gemini-2.5-pro (Deeper Reasoning &amp; Adjudication)</option>
+            <option value="custom">Custom model name…</option>
           </select>
+        </div>
+
+        <div class="field hidden" id="api-custom-model-wrap">
+          <label for="api-custom-model-input">Custom Gemini Model ID</label>
+          <input type="text" id="api-custom-model-input" placeholder="e.g., gemini-3.5-flash-lite or gemini-3.5-pro" autocomplete="off" />
+          <small class="muted">Enter any active Google AI Studio model ID (without the <code>models/</code> prefix).</small>
         </div>
 
         <div id="api-test-result" class="api-test-result hidden"></div>
