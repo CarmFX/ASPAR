@@ -562,6 +562,7 @@
       <!-- State: Prompt Accept / Decline (AI or PvP offering to Human) -->
       <div id="poi-offer-state" class="poi-state-block">
         <p id="poi-offer-desc" class="muted">The opposing speaker is standing to offer a Point of Information. Do you accept?</p>
+        <p class="small muted">Hands-free: just say <strong>"No thank you"</strong> or <strong>"No thanks"</strong> while speaking to auto-decline.</p>
         <div class="modal-actions">
           <button type="button" id="btn-poi-accept" class="btn btn-amber">Accept POI (15s)</button>
           <button type="button" id="btn-poi-decline" class="btn btn-ghost">Decline ("No thank you")</button>
@@ -815,6 +816,18 @@
                 <button type="button" data-val="3" class="active">3m</button>
                 <button type="button" data-val="4">4m</button>
               </div>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="input-poi-cooldown">POI Cooldown (seconds)</label>
+            <input type="number" id="input-poi-cooldown" min="0" max="60" step="1" value="5" />
+            <div class="quick-chips" data-target="input-poi-cooldown">
+              <button type="button" data-val="0">0s</button>
+              <button type="button" data-val="5" class="active">5s</button>
+              <button type="button" data-val="10">10s</button>
+              <button type="button" data-val="15">15s</button>
+              <button type="button" data-val="30">30s</button>
             </div>
           </div>
 

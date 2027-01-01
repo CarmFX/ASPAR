@@ -540,6 +540,10 @@
     aiHumanPoisTaken: 0,
 
     // POI state
+    poiCooldownSec: 5,
+    poiCooldownRemaining: 0,
+    poiCooldownInterval: null,
+    poiOfferPending: false,
     poiActive: false,
     poiTimerInterval: null,
     poiRemainingSec: 15,
@@ -681,6 +685,10 @@
       }
     }
     return hits;
+  }
+
+  function detectVoicePoiDecline(text) {
+    return /\b(?:no[,.\s]+thank\s+you|no[,.\s]+thanks|no[,.\s]+poi|decline\s+(?:the\s+)?poi)\b/i.test(String(text || ''));
   }
 
   function classifyPauseGap(gapSec, endedSentence) {
@@ -876,13 +884,14 @@ Return STRICT JSON only:
       const prompt = `You are the ${role.name} (${role.side.toUpperCase()}) in an ASPAR debate (${difficulty} level).
 Motion: "${motion}"
 Your speech so far: "${currentSpeechExcerpt.slice(-450)}"
-The opponent just asked this Point of Information (POI): "${humanPoiText}"
+STOP your prepared script and focus directly on answering the exact Point of Information (POI) question the opponent just asked:
+"${humanPoiText}"
 
-Reply in-character in 2 to 3 crisp, direct spoken sentences (using T-B-B-T or S-R-P logic), then smoothly return to your case. No markdown.`;
+Answer their exact question head-on in 2 to 3 crisp, direct spoken sentences (using T-B-B-T or S-R-P logic), then smoothly transition back to your case. No markdown.`;
       return this.call({
         contents: [{ role: 'user', parts: [{ text: prompt }] }],
         temperature: 0.7,
-        maxOutputTokens: 220
+        maxOutputTokens: 240
       });
     },
 
@@ -1395,6 +1404,12 @@ Return STRICT JSON matching this schema:
           }
           state.humanInterimTranscript = interim;
           renderLiveSubtitles();
+
+          // Hands-free voice decline while a POI offer popup is pending
+          const freshChunk = (newFinalAdded + ' ' + interim).trim();
+          if (state.poiOfferPending && detectVoicePoiDecline(freshChunk)) {
+            declineIncomingPoi(true);
+          }
         };
 
         rec.onerror = (e) => {
@@ -1411,10 +1426,10 @@ Return STRICT JSON matching this schema:
         };
 
         rec.onend = () => {
-          if (this.active && !state.speechPaused && !state.poiActive) {
+          if (this.active && !state.speechPaused && (!state.poiActive || state.poiOfferPending)) {
             // Chrome auto-stops continuous recognition periodically; restart cleanly
             setTimeout(() => {
-              if (this.active && !state.speechPaused && !state.poiActive) this.startRecognition();
+              if (this.active && !state.speechPaused && (!state.poiActive || state.poiOfferPending)) this.startRecognition();
             }, 180);
           }
         };
@@ -1734,7 +1749,8 @@ Return STRICT JSON matching this schema:
       const pm = Number($('input-prep-mins')?.value ?? state.prepMinutes);
       const sm = Number($('input-speak-mins')?.value ?? state.speakMinutes);
       const rm = Number($('input-reply-mins')?.value ?? state.replyMinutes);
-      $('summary-timers-pill').textContent = `Prep ${pm}m · Speak ${sm}m${s.REPLY ? ` · Reply ${rm}m` : ''}`;
+      const cd = Math.max(0, Number($('input-poi-cooldown')?.value ?? state.poiCooldownSec));
+      $('summary-timers-pill').textContent = `Prep ${pm}m · Speak ${sm}m${s.REPLY ? ` · Reply ${rm}m` : ''} · POI CD ${cd}s`;
     }
     if ($('summary-ai-pill')) {
       const hideSubs = Boolean($('toggle-hide-ai-subs')?.checked ?? state.hideAiSubs);
@@ -1839,6 +1855,7 @@ Return STRICT JSON matching this schema:
     state.prepMinutes = Math.max(0, Number($('input-prep-mins').value) || 0);
     state.speakMinutes = Math.max(1, Number($('input-speak-mins').value) || 5);
     state.replyMinutes = Math.max(1, Number($('input-reply-mins').value) || 3);
+    state.poiCooldownSec = Math.max(0, Number($('input-poi-cooldown')?.value ?? 5) || 0);
     state.hideAiSubs = $('toggle-hide-ai-subs').checked;
     state.allowPhraseBank = $('toggle-allow-phrases') ? $('toggle-allow-phrases').checked : true;
     state.aiRate = Number($('ai-rate-slider').value) || 1.0;
@@ -2255,8 +2272,9 @@ Return STRICT JSON matching this schema:
       $('btn-mic-start').textContent = 'Start Speaking (Mic)';
       $('btn-human-pause').disabled = true;
       $('btn-human-pause').textContent = 'Pause';
-      $('btn-pvp-poi').classList.toggle('hidden', state.mode !== 'pvp' || r.isReply);
+      $('btn-pvp-poi').classList.toggle('hidden', r.isReply);
       $('btn-pvp-poi').disabled = true;
+      updatePoiButtonStates();
       $('manual-transcript-input').value = '';
       $('audio-processing-banner').classList.add('hidden');
       state.humanFinalTranscript = '';
@@ -2302,18 +2320,61 @@ Return STRICT JSON matching this schema:
     else if (phase === 'open') pill.textContent = 'OPEN FOR POIs';
     else pill.textContent = 'PROTECTED TIME — NO POIs';
 
-    // Enable/disable POI buttons strictly during Open window
+    // Enable/disable POI buttons strictly during Open window and respect cooldown
+    updatePoiButtonStates();
+  }
+
+  function updatePoiButtonStates() {
+    const phase = getTimerPhase();
+    const roleId = state.lineup[state.activeTurnIndex];
+    const r = SPEAKER_ROLES[roleId];
     const isOpen = phase === 'open' && !r?.isReply;
+    const cd = Math.max(0, Math.ceil(state.poiCooldownRemaining || 0));
+
     const pvpBtn = $('btn-pvp-poi');
-    if (pvpBtn) pvpBtn.disabled = !isOpen || state.poiActive;
+    if (pvpBtn) {
+      const readyLabel = state.mode === 'pvp' ? 'Offer POI (15s)' : 'Request AI POI (15s)';
+      pvpBtn.textContent = cd > 0 ? `POI Cooldown (${cd}s)` : readyLabel;
+      pvpBtn.disabled = !isOpen || state.poiActive || cd > 0 || (!state.humanActive && state.speechElapsedSec === 0);
+    }
+
     const aiPoiBtn = $('btn-ai-raise-poi');
-    if (aiPoiBtn) aiPoiBtn.disabled = !isOpen || state.poiActive || !state.aiIsPlaying;
+    if (aiPoiBtn) {
+      aiPoiBtn.textContent = cd > 0 ? `POI Cooldown (${cd}s)` : 'Raise POI (15s)';
+      aiPoiBtn.disabled = !isOpen || state.poiActive || !state.aiIsPlaying || cd > 0;
+    }
+  }
+
+  function clearPoiCooldown() {
+    if (state.poiCooldownInterval) {
+      clearInterval(state.poiCooldownInterval);
+      state.poiCooldownInterval = null;
+    }
+    state.poiCooldownRemaining = 0;
+    updatePoiButtonStates();
+  }
+
+  function startPoiCooldown(customSec) {
+    clearPoiCooldown();
+    const sec = Math.max(0, Math.round(customSec ?? state.poiCooldownSec ?? 5));
+    if (sec <= 0) return;
+    state.poiCooldownRemaining = sec;
+    updatePoiButtonStates();
+    state.poiCooldownInterval = setInterval(() => {
+      state.poiCooldownRemaining = Math.max(0, state.poiCooldownRemaining - 1);
+      updatePoiButtonStates();
+      if (state.poiCooldownRemaining <= 0) {
+        clearInterval(state.poiCooldownInterval);
+        state.poiCooldownInterval = null;
+      }
+    }, 1000);
   }
 
   function startSpeechClock() {
     if (state.speechTimerInterval) clearInterval(state.speechTimerInterval);
     state.speechTimerInterval = setInterval(() => {
-      if (state.speechPaused || state.poiActive) return;
+      // Keep main clock running during a pending POI offer so speaker can say "No thank you" seamlessly
+      if (state.speechPaused || (state.poiActive && !state.poiOfferPending)) return;
       state.speechElapsedSec++;
       updateSpeechTimerUI();
 
@@ -2347,6 +2408,7 @@ Return STRICT JSON matching this schema:
   function cleanupTurnTimers() {
     if (state.speechTimerInterval) { clearInterval(state.speechTimerInterval); state.speechTimerInterval = null; }
     if (state.aiFinishAutoTimer) { clearTimeout(state.aiFinishAutoTimer); state.aiFinishAutoTimer = null; }
+    clearPoiCooldown();
     state.aiScheduledPoiTimers.forEach(t => clearTimeout(t));
     state.aiScheduledPoiTimers = [];
   }
@@ -2394,6 +2456,7 @@ Return STRICT JSON matching this schema:
     offsets.forEach((secMark, idx) => {
       const id = setTimeout(() => {
         if (!state.humanActive || state.speechPaused || state.poiActive) return;
+        if (state.poiCooldownRemaining > 0) return;
         if (getTimerPhase() !== 'open') return;
         const poiText = pool[idx] || fallbackPois[idx];
         openIncomingPoiModal({
@@ -2679,14 +2742,30 @@ Return STRICT JSON matching this schema:
     if (state.poiTimerInterval) { clearInterval(state.poiTimerInterval); state.poiTimerInterval = null; }
     if (state.poiRecognition) { try { state.poiRecognition.stop(); } catch {} state.poiRecognition = null; }
     state.poiDictating = false;
+    state.poiOfferPending = false;
     state.poiActive = false;
     $('poi-modal').classList.add('hidden');
+    updatePoiButtonStates();
+  }
+
+  function declineIncomingPoi(viaVoice = false) {
+    if (!state.poiOfferPending) return;
+    closePoiModal();
+    startPoiCooldown();
+    showToast(
+      viaVoice ? 'POI auto-declined ("No thank you" heard).' : 'POI declined.',
+      'ok',
+      2200
+    );
   }
 
   function openIncomingPoiModal({ fromLabel, poiText, speakIt = false }) {
+    if (state.poiActive || state.poiCooldownRemaining > 0) return;
     state.poiActive = true;
+    state.poiOfferPending = true;
     state.poiPendingText = poiText;
-    if (SpeechCaptureEngine.active) SpeechCaptureEngine.pauseRecognition();
+    // Keep SpeechCaptureEngine running during pending offer so user can say "No thank you" hands-free!
+    updatePoiButtonStates();
 
     $('poi-modal-title').textContent = `${fromLabel} rises for a POI`;
     $('poi-offer-state').classList.remove('hidden');
@@ -2697,6 +2776,9 @@ Return STRICT JSON matching this schema:
     $('poi-modal').classList.remove('hidden');
 
     $('btn-poi-accept').onclick = async () => {
+      state.poiOfferPending = false;
+      // Pause human speech capture ONLY once POI is accepted so opponent's POI isn't logged as speaker text
+      if (SpeechCaptureEngine.active) SpeechCaptureEngine.pauseRecognition();
       $('poi-offer-state').classList.add('hidden');
       $('poi-active-state').classList.remove('hidden');
       $('poi-speech-text').textContent = speakIt
@@ -2709,10 +2791,7 @@ Return STRICT JSON matching this schema:
       if (speakIt) await SpeechSynthEngine.speakOne(poiText, state.aiRate);
     };
 
-    $('btn-poi-decline').onclick = () => {
-      showToast('POI declined.', 'ok', 1600);
-      resumeAfterPoi();
-    };
+    $('btn-poi-decline').onclick = () => declineIncomingPoi(false);
 
     $('btn-poi-done').onclick = () => {
       SpeechSynthEngine.stop();
@@ -2721,16 +2800,24 @@ Return STRICT JSON matching this schema:
   }
 
   function openHumanAskPoiModal() {
-    if (state.aiHumanPoisTaken >= 2) {
-      showToast('AI declines ("No thank you — I have already taken two POIs.").', 'warn', 3000);
+    if (state.poiCooldownRemaining > 0) {
+      showToast(`POI on cooldown (${Math.ceil(state.poiCooldownRemaining)}s left).`, 'warn', 1800);
+      return;
+    }
+    if (state.aiHumanPoisTaken >= 4) {
+      showToast('AI declines ("No thank you — I have already taken four POIs.").', 'warn', 3000);
+      startPoiCooldown();
       return;
     }
     state.aiHumanPoisTaken++;
     state.poiActive = true;
-    SpeechSynthEngine.stop();
+    state.poiOfferPending = false;
+    SpeechSynthEngine.stop(); // Stop AI immediately so it focuses on the question
+    updatePoiButtonStates();
     const roleId = state.lineup[state.activeTurnIndex];
 
-    $('poi-modal-title').textContent = `Deliver Your POI to AI ${SPEAKER_ROLES[roleId].shortName}`;
+    $('poi-modal-title').textContent = `AI ${SPEAKER_ROLES[roleId].shortName} Accepted Your POI — Listening`;
+    $('ai-status-text').textContent = `AI ${SPEAKER_ROLES[roleId].shortName} paused to answer your POI...`;
     $('poi-offer-state').classList.add('hidden');
     $('poi-active-state').classList.add('hidden');
     $('poi-human-ask-state').classList.remove('hidden');
@@ -2740,6 +2827,7 @@ Return STRICT JSON matching this schema:
     $('btn-poi-submit').disabled = false;
     $('poi-mic-status').textContent = '';
     $('poi-modal').classList.remove('hidden');
+    $('poi-human-input').focus();
 
     startPoiCountdown(() => {
       BellEngine.ring(1);
@@ -2754,7 +2842,7 @@ Return STRICT JSON matching this schema:
       if (state.poiTimerInterval) { clearInterval(state.poiTimerInterval); state.poiTimerInterval = null; }
       $('btn-poi-submit').disabled = true;
       $('poi-ai-reply-box').classList.remove('hidden');
-      $('poi-ai-reply-box').textContent = 'AI is responding to your POI...';
+      $('poi-ai-reply-box').textContent = 'AI is focusing on your question...';
 
       let reply;
       if (GeminiClient.hasKey()) {
@@ -2781,7 +2869,9 @@ Return STRICT JSON matching this schema:
 
   function resumeAfterPoi(resumeAi = false) {
     closePoiModal();
+    startPoiCooldown();
     if (resumeAi) {
+      $('ai-status-text').textContent = 'AI resuming speech...';
       SpeechSynthEngine.playSentences(state.aiSentences, Math.min(state.aiCurrentSentenceIdx + 1, state.aiSentences.length), {
         onSentence: () => { renderAiSentences(); updateSpeechTimerUI(); },
         onComplete: () => handleAiSpeechFinished()
@@ -3455,8 +3545,13 @@ Return STRICT JSON matching this schema:
         });
       });
     });
-    ['input-prep-mins', 'input-speak-mins', 'input-reply-mins'].forEach(id => {
-      $(id).addEventListener('input', updatePoiRulePreview);
+    ['input-prep-mins', 'input-speak-mins', 'input-reply-mins', 'input-poi-cooldown'].forEach(id => {
+      $(id)?.addEventListener('input', () => {
+        if (id === 'input-poi-cooldown') {
+          state.poiCooldownSec = Math.max(0, Number($('input-poi-cooldown').value) || 0);
+        }
+        updatePoiRulePreview();
+      });
     });
 
     // Launch buttons
@@ -3596,9 +3691,24 @@ Return STRICT JSON matching this schema:
     $('btn-human-pause').addEventListener('click', toggleHumanPause);
     $('btn-finish-speech').addEventListener('click', finishHumanSpeech);
     $('btn-pvp-poi').addEventListener('click', () => {
+      if (state.poiCooldownRemaining > 0) {
+        showToast(`POI on cooldown (${Math.ceil(state.poiCooldownRemaining)}s left).`, 'warn', 1800);
+        return;
+      }
       const roleId = state.lineup[state.activeTurnIndex];
-      const oppLabel = SPEAKER_ROLES[roleId].side === 'gov' ? state.pvpNames.opp : state.pvpNames.gov;
-      openIncomingPoiModal({ fromLabel: oppLabel, poiText: '', speakIt: false });
+      if (state.mode === 'pvp') {
+        const oppLabel = SPEAKER_ROLES[roleId].side === 'gov' ? state.pvpNames.opp : state.pvpNames.gov;
+        openIncomingPoiModal({ fromLabel: oppLabel, poiText: '', speakIt: false });
+      } else {
+        const prevAi = Object.values(state.speeches).reverse().find(s => s.controller === 'ai' && s.plannedPois?.length);
+        const defaultPois = [
+          `Excuse me, ${SPEAKER_ROLES[roleId].shortName}: how does your case account for real-world enforcement costs in underfunded schools or LGUs?`,
+          `Point of Information: even if we accept your best-case scenario, why wouldn't a smaller, targeted policy avoid your downsides?`
+        ];
+        const pool = prevAi ? prevAi.plannedPois : defaultPois;
+        const poiText = pool[Math.floor(Math.random() * pool.length)] || defaultPois[0];
+        openIncomingPoiModal({ fromLabel: `AI ${SPEAKER_ROLES[roleId].side === 'gov' ? 'Opposition' : 'Government'}`, poiText, speakIt: true });
+      }
     });
 
     // AI speech controls
@@ -3767,7 +3877,7 @@ Return STRICT JSON matching this schema:
       CORE_FRAMEWORKS, SPEAKER_ROLES, PHRASE_BANK, LOGICAL_FALLACIES, MOTIONS_BANK,
       GeminiClient, OfflineEngine, normalizeModelName,
       buildLineupOrder, computeProtectedSeconds, computeOvertimePenalty,
-      detectUsedPhrases, classifyPauseGap, countFillers
+      detectUsedPhrases, detectVoicePoiDecline, classifyPauseGap, countFillers
     };
   }
 })();
