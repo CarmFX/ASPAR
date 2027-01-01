@@ -434,6 +434,9 @@
     { label: 'uh', regex: /\buh+\b/gi },
     { label: 'uhm/er', regex: /\b(?:uhm+|er+)\b/gi },
     { label: 'like', regex: /\blike\b/gi },
+    { label: 'well', regex: /(?:^|[.,;?!]\s+|\b(?:some|and|so|but)\s+)well\b/gi },
+    { label: 'actually', regex: /\bactually\b/gi },
+    { label: 'I mean', regex: /\bi mean\b/gi },
     { label: 'moving on', regex: /\bmoving on\b/gi },
     { label: 'you know', regex: /\byou know\b/gi },
     { label: 'basically', regex: /\bbasically\b/gi }
@@ -668,6 +671,67 @@
     return { total, breakdown: counts };
   }
 
+  function mergeFillerCounts(transcriptText, geminiCounts) {
+    const base = countFillers(transcriptText).breakdown;
+    const merged = { ...base };
+    if (geminiCounts && typeof geminiCounts === 'object') {
+      for (const [rawKey, rawVal] of Object.entries(geminiCounts)) {
+        const val = Number(rawVal) || 0;
+        if (val <= 0) continue;
+        const key = String(rawKey || '').trim().toLowerCase();
+        if (!key) continue;
+        const normKey = key === 'i mean' ? 'I mean' : key;
+        merged[normKey] = Math.max(merged[normKey] || 0, val);
+      }
+    }
+    const total = Object.values(merged).reduce((sum, v) => sum + (Number(v) || 0), 0);
+    return { total, breakdown: merged };
+  }
+
+  function sanitizeSpokenSpeech(text) {
+    let s = String(text || '');
+    // Remove markdown headings, bold/italic markers, and bracketed/paren stage directions
+    s = s.replace(/^\s*#{1,6}\s+/gm, '');
+    s = s.replace(/\*\*([^*]+)\*\*/g, '$1').replace(/\*([^*]+)\*/g, '$1').replace(/__([^_]+)__/g, '$1');
+    s = s.replace(/\[(?:pause|beat|sigh|laughs?|applause|smile|smiles|clears throat|stage direction[^\]]*)\]/gi, ' ');
+    s = s.replace(/\((?:pause|beat|sigh|laughs?|applause|softly|firmly|calmly)\)/gi, ' ');
+    // Strip leaked structural/framework prefixes at start of string, newline, or after sentence punctuation
+    const cueRegex = /(^|[\n.!?]\s+)(?:assertion|reasoning|evidence(?:\s*\/\s*example)?|example|link[\s-]*back|they said|but|because|therefore|scale|reversibility|probability|context|model|stance|rebuttal|weighing|clash\s*\d+|conclusion)\s*:\s*([a-zA-Z])/gi;
+    s = s.replace(cueRegex, (_, lead, firstChar) => `${lead}${firstChar.toUpperCase()}`);
+    // Collapse excess whitespace cleanly
+    return s.replace(/\s+/g, ' ').trim();
+  }
+
+  function normalizeBallot(ballot, lineup) {
+    if (!ballot || typeof ballot !== 'object') return ballot;
+    const speakers = Array.isArray(ballot.speakers) ? ballot.speakers.map(sp => {
+      const matter = Math.round(Math.max(0, Math.min(40, Number(sp.matter) || 0)));
+      const method = Math.round(Math.max(0, Math.min(40, Number(sp.method) || 0)));
+      const manner = Math.round(Math.max(0, Math.min(20, Number(sp.manner) || 0)));
+      const total = matter + method + manner;
+      const tbbt = sp.roleId === 'PM'
+        ? { executed: true, na: true, note: 'Not applicable — Prime Minister speaks first before Opposition has spoken.' }
+        : (sp.tbbt || { executed: false, note: '' });
+      return { ...sp, matter, method, manner, total, tbbt };
+    }) : [];
+
+    const govSpeakers = speakers.filter(sp => SPEAKER_ROLES[sp.roleId]?.side === 'gov');
+    const oppSpeakers = speakers.filter(sp => SPEAKER_ROLES[sp.roleId]?.side === 'opp');
+
+    let govTeamScore = 0;
+    let oppTeamScore = 0;
+    if (govSpeakers.length && oppSpeakers.length && govSpeakers.length !== oppSpeakers.length) {
+      govTeamScore = Math.round(govSpeakers.reduce((a, s) => a + s.total, 0) / govSpeakers.length);
+      oppTeamScore = Math.round(oppSpeakers.reduce((a, s) => a + s.total, 0) / oppSpeakers.length);
+    } else {
+      govTeamScore = govSpeakers.reduce((a, s) => a + s.total, 0);
+      oppTeamScore = oppSpeakers.reduce((a, s) => a + s.total, 0);
+    }
+
+    const winner = govTeamScore > oppTeamScore ? 'GOV' : (oppTeamScore > govTeamScore ? 'OPP' : 'TIE');
+    return { ...ballot, speakers, govTeamScore, oppTeamScore, winner };
+  }
+
   function detectUsedPhrases(transcript) {
     const src = String(transcript || '');
     const hits = [];
@@ -818,7 +882,7 @@ Start with "This House would", "This House believes", or "This House regrets". R
 
     async generateAISpeech({ roleId, motion, difficulty, speakingMinutes, priorSpeeches }) {
       const role = SPEAKER_ROLES[roleId];
-      const targetWords = Math.min(820, Math.max(150, Math.round(speakingMinutes * 125)));
+      const targetWords = Math.min(720, Math.max(130, Math.round(speakingMinutes * 108)));
 
       const diffInstructions = {
         hs: `DIFFICULTY: High School (Easy).
@@ -846,7 +910,8 @@ Rules:
 - NEVER soften the motion; defend your full side's burden.
 - If role is GW or OW (Whip): ZERO new constructive arguments! Only 2-3 clashes + weighing.
 - If role is OR or GR (Reply): Calm judge tone, NO new arguments, NO new examples, NO new rebuttals, NO POIs.
-- Write naturally for spoken delivery (no markdown bullets, no asterisks, no stage directions, no headings inside speechText).`;
+- Write naturally for spoken delivery (no markdown bullets, no asterisks, no stage directions, no headings inside speechText).
+- NEVER include or speak structural labels or stage cues like 'Assertion:', 'Reasoning:', 'Evidence:', 'Link back:', 'Weighing:', 'Rebuttal:', 'Scale:', '[pause]', or markdown formatting. Use natural spoken transitions instead (e.g., 'And here is why that actually matters').`;
 
       const prompt = `Motion: "${motion}"
 Your Role: ${role.name} (${role.shortName}) — Side: ${role.side.toUpperCase()}
@@ -911,7 +976,7 @@ Client word-gap pause detection summary (background noise ignored):
 ${JSON.stringify(clientPauseSummary)}
 
 Tasks:
-1. Transcribe the attached audio accurately in clean English (preserve fillers like "um", "uh", "like", "moving on" so we can count them accurately!).
+1. Transcribe the attached audio accurately in clean English (preserve fillers like "um", "uh", "like", "well", "moving on", "you know", "basically", "actually" so we can count them accurately!).
 2. Verify true spoken pauses vs background noise (fan, desk taps, clicks):
    - Count deliberate/rhetorical pauses (1.0s–2.5s at end of a sentence).
    - Count awkward hesitation blanks (>3.0s mid-sentence or between words).
@@ -973,6 +1038,10 @@ Role & Framework Rules to audit strictly:
 - Whips (GW/OW): ZERO new constructive arguments allowed!
 - Reply (OR/GR): Calm judge tone, NO new arguments/examples/rebuttals.
 - Motion Loyalty: Flag if a speaker softened the motion or undercut their own side's burden.
+- Prime Minister (PM) Opening Rule: Prime Minister speaks FIRST before Opposition. T-B-B-T rebuttal is NOT APPLICABLE to PM — set tbbt.na = true and never penalize PM for not rebutting Opposition.
+- Strict Fallacy Precision: ONLY flag one of the 7 logical fallacies if the quote genuinely commits that exact textbook fallacy. NEVER label garbled transcription, mid-sentence restarts, unclear wording, or self-interruptions as a logical fallacy (for example, False Dilemma requires explicitly forcing an artificial either/or choice between two extremes when middle ground exists — do NOT label a muddled sentence as False Dilemma). If no clear textbook fallacy occurred, return an empty fallacies array [].
+- Fair Motion Loyalty: Evaluate Motion Loyalty by the speaker's overall thesis and intended stance. Do NOT flag garbled phrasing, speech disfluencies, or explaining why current safeguards fail (e.g., kids bypassing age checks) as 'softening' or 'undercutting' the motion unless the speaker clearly and deliberately concedes the motion or defends the opposite side.
+- Exact Arithmetic: Each speaker's total MUST equal matter + method + manner, and govTeamScore / oppTeamScore MUST equal the exact sum of each side's speaker totals.
 - Overtime Grading Rule: Speakers receive a 15-second grace period after allotted time (0 penalty). Beyond 15s overtime, apply ONLY a small low-weight deduction inside Method (/40) (1 pt for 16-30s over, 2 pts for 31-60s over, max 3 pts for >60s over). Never let mild overtime outweigh superior Matter, arguments, rebuttals, or S-R-P weighing.
 - Grade strictly on the spoken transcript and audio/delivery metrics provided. Private prep notes and flow notes are never graded.
 
@@ -1089,8 +1158,8 @@ Return STRICT JSON matching this schema:
 
         const arelHits = [hasA, hasR, hasE, hasL].filter(Boolean).length;
 
-        let matter = 22 + Math.min(10, Math.floor(wc / 35)) + arelHits * 1.2 + (hasTbbt ? 2 : 0) + (hasSrp ? 2 : 0);
-        let method = 22 + arelHits * 2.2 + Math.min(6, phrases.length * 1.5) + (hasTbbt ? 2 : 0) + (hasSrp ? 2 : 0);
+        let matter = 22 + Math.min(10, Math.floor(wc / 35)) + arelHits * 1.2 + (roleId === 'PM' ? 1 : (hasTbbt ? 2 : 0)) + (hasSrp ? 2 : 0);
+        let method = 22 + arelHits * 2.2 + Math.min(6, phrases.length * 1.5) + (roleId === 'PM' ? 1 : (hasTbbt ? 2 : 0)) + (hasSrp ? 2 : 0);
         let manner = 13;
         if (s.wpm >= 115 && s.wpm <= 170) manner += 3;
         else if (s.wpm > 0) manner += 1;
@@ -1141,10 +1210,12 @@ Return STRICT JSON matching this schema:
             score: Math.round(arelHits * 2.5),
             note: `Offline heuristic detected ${arelHits}/4 AREL elements.`
           },
-          tbbt: {
-            executed: hasTbbt,
-            note: hasTbbt ? 'Signposted direct rebuttal cues detected.' : 'Add explicit "They said → But → Because → Therefore" framing.'
-          },
+          tbbt: roleId === 'PM'
+            ? { executed: true, na: true, note: 'Not applicable — Prime Minister speaks first before Opposition has spoken.' }
+            : {
+                executed: hasTbbt,
+                note: hasTbbt ? 'Signposted direct rebuttal cues detected.' : 'Add explicit "They said → But → Because → Therefore" framing.'
+              },
           srp: {
             executed: hasSrp,
             note: hasSrp ? 'Impact weighing language detected.' : 'Explicitly compare Scale, Reversibility, and Probability.'
@@ -2517,8 +2588,9 @@ Return STRICT JSON matching this schema:
         if (typeof res.awkwardPauses === 'number') awkwardPauses = res.awkwardPauses;
         if (typeof res.longestMidStallSec === 'number') longestMidStallSec = res.longestMidStallSec;
         if (res.fillerCounts && typeof res.fillerCounts === 'object') {
-          const tot = Object.values(res.fillerCounts).reduce((a, b) => a + (Number(b) || 0), 0);
-          fillerInfo = { total: tot, breakdown: res.fillerCounts };
+          fillerInfo = mergeFillerCounts(finalTranscript, res.fillerCounts);
+        } else {
+          fillerInfo = countFillers(finalTranscript);
         }
         if (res.noiseNote) noiseNote = res.noiseNote;
         geminiVerified = true;
@@ -2614,7 +2686,7 @@ Return STRICT JSON matching this schema:
     }
 
     $('ai-loading-spinner').classList.add('hidden');
-    state.aiSpeechText = result.speechText || '';
+    state.aiSpeechText = sanitizeSpokenSpeech(result.speechText || '');
     state.aiPlannedPois = Array.isArray(result.plannedPois) ? result.plannedPois : [];
     state.aiSentences = splitSentences(state.aiSpeechText);
     renderAiSentences();
@@ -2938,6 +3010,7 @@ Return STRICT JSON matching this schema:
       ballot = OfflineEngine.adjudicateRound({ motion: state.roundMotion, lineup: state.lineup, speeches: state.speeches });
     }
 
+    ballot = normalizeBallot(ballot, state.lineup);
     state.adjudication = ballot;
     state.selectedAuditRole = ballot.speakers?.[0]?.roleId || state.lineup[0];
     $('adj-loading-state').classList.add('hidden');
@@ -3057,7 +3130,7 @@ Return STRICT JSON matching this schema:
             <div class="arel-pill ${arel.L ? 'hit' : 'miss'}">L ${arel.L ? '✓' : '✕'}</div>
           </div>
           <p class="small muted">${escapeHtml(arel.note || '')}</p>
-          <p class="small" style="margin-top:0.45rem;"><strong>T-B-B-T Rebuttals:</strong> ${sp.tbbt?.executed ? '✓' : '⚠'} ${escapeHtml(sp.tbbt?.note || '')}</p>
+          <p class="small" style="margin-top:0.45rem;"><strong>T-B-B-T Rebuttals:</strong> ${sp.tbbt?.na ? 'N/A — ' : (sp.tbbt?.executed ? '✓ ' : '⚠ ')}${escapeHtml(sp.tbbt?.note || '')}</p>
           <p class="small" style="margin-top:0.3rem;"><strong>S-R-P Weighing:</strong> ${sp.srp?.executed ? '✓' : '⚠'} ${escapeHtml(sp.srp?.note || '')}</p>
           <p class="small" style="margin-top:0.3rem;"><strong>Role Compliance:</strong> ${escapeHtml(sp.roleCompliance || '')}</p>
           <div class="loyalty-badge ${loyalty.loyal ? 'loyalty-ok' : 'loyalty-warn'}">
@@ -3949,7 +4022,8 @@ Return STRICT JSON matching this schema:
       CORE_FRAMEWORKS, SPEAKER_ROLES, PHRASE_BANK, LOGICAL_FALLACIES, MOTIONS_BANK,
       GeminiClient, OfflineEngine, normalizeModelName,
       buildLineupOrder, computeProtectedSeconds, computeOvertimePenalty,
-      detectUsedPhrases, detectVoicePoiDecline, classifyPauseGap, countFillers
+      detectUsedPhrases, detectVoicePoiDecline, classifyPauseGap,
+      countFillers, mergeFillerCounts, sanitizeSpokenSpeech, normalizeBallot
     };
   }
 })();
