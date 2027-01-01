@@ -1,0 +1,794 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ASPAR Chamber — Asian Parliamentary Debate Practice (AREL Edition)</title>
+  <meta name="description" content="Static, GitHub Pages-ready Asian Parliamentary (ASPAR) Debate Practice Web App with AREL, T-B-B-T, S-R-P frameworks, 32-phrase bank, Philippine English speech tracking, noise-smart pause detection, and Gemini AI adjudication." />
+  <meta name="theme-color" content="#090d16" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="ASPAR Chamber" />
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./style.css" />
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <!-- Persistent Top Navigation -->
+  <header class="topbar no-print">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">AP</div>
+        <div class="brand-text">
+          <span class="brand-title">ASPAR Chamber</span>
+          <span class="brand-sub">AREL Edition</span>
+        </div>
+        <span id="nav-stage-pill" class="stage-pill">Setup</span>
+      </div>
+
+      <nav class="topbar-actions" aria-label="Primary actions">
+        <button type="button" id="btn-install-pwa" class="nav-btn hidden" title="Install ASPAR Chamber as an offline app">
+          <span>Install App</span>
+        </button>
+        <button type="button" id="btn-open-api-modal" class="nav-btn api-btn offline" title="Configure Google AI Studio Gemini API Key">
+          <span class="status-dot" id="api-status-dot"></span>
+          <span id="api-status-label">Offline / No API Key</span>
+        </button>
+        <button type="button" id="btn-open-playbook-modal" class="nav-btn" title="Open 60-Second Pre-Round Cheat Sheet">
+          <span>Playbook</span>
+        </button>
+        <button type="button" id="btn-reset-round" class="nav-btn nav-btn-ghost" title="Return to Setup Lobby">
+          <span>New Round</span>
+        </button>
+      </nav>
+    </div>
+  </header>
+
+  <!-- Toast Notifications -->
+  <div id="toast-container" class="toast-container no-print" aria-live="polite" aria-atomic="true"></div>
+
+  <main class="app-main">
+    <!-- ==================== VIEW 1: SETUP LOBBY ==================== -->
+    <section id="view-setup" class="view active">
+      <div class="hero-compact">
+        <div>
+          <h1>Asian Parliamentary Debate Practice</h1>
+          <p class="muted">AREL arguments · T-B-B-T rebuttals · S-R-P weighing · Philippine English live subtitles &amp; noise-smart pause tracking.</p>
+        </div>
+        <div class="hero-badges">
+          <span class="chip chip-gov">Government</span>
+          <span class="chip chip-opp">Opposition</span>
+          <span class="chip chip-neutral">Static · GitHub Pages Ready</span>
+        </div>
+      </div>
+
+      <div class="setup-grid">
+        <!-- Mode & Lineup Column -->
+        <div class="setup-col">
+          <!-- Mode Selector Card -->
+          <div class="card">
+            <div class="card-header">
+              <h2>1. Practice Mode</h2>
+            </div>
+            <div class="mode-grid" role="radiogroup" aria-label="Practice Mode">
+              <button type="button" class="mode-card selected" data-mode="solo" id="btn-mode-solo">
+                <div class="mode-card-title">Solo vs. AI</div>
+                <div class="mode-card-desc">Assign any active seat to Human or AI with voice delivery, POIs, and difficulty tiers.</div>
+              </button>
+              <button type="button" class="mode-card" data-mode="pvp" id="btn-mode-pvp">
+                <div class="mode-card-title">2-Player Pass-and-Play</div>
+                <div class="mode-card-desc">Two debaters share one device with handoff screens, live transcription &amp; adjudication.</div>
+              </button>
+            </div>
+
+            <div id="pvp-names-row" class="pvp-names hidden">
+              <div class="field">
+                <label for="input-pvp-gov">Player 1 (Government)</label>
+                <input type="text" id="input-pvp-gov" maxlength="32" value="Player 1 (Gov)" placeholder="e.g., Marco" />
+              </div>
+              <div class="field">
+                <label for="input-pvp-opp">Player 2 (Opposition)</label>
+                <input type="text" id="input-pvp-opp" maxlength="32" value="Player 2 (Opp)" placeholder="e.g., Sofia" />
+              </div>
+            </div>
+          </div>
+
+          <!-- Speaker Lineup Card -->
+          <div class="card">
+            <div class="card-header">
+              <h2>2. Speaker Lineup</h2>
+              <div class="preset-group">
+                <button type="button" class="preset-btn active" id="btn-preset-1v1">1v1 Duel</button>
+                <button type="button" class="preset-btn" id="btn-preset-2v2">2v2</button>
+                <button type="button" class="preset-btn" id="btn-preset-3v3">Full 3v3 ASPAR</button>
+              </div>
+            </div>
+
+            <div class="lineup-columns">
+              <!-- Government Seats -->
+              <div class="side-panel side-gov">
+                <div class="side-panel-title">
+                  <span>Government (Proposition)</span>
+                  <span class="side-tag">Defends Motion</span>
+                </div>
+                <div class="seat-list" id="gov-seat-list">
+                  <div class="seat-row" data-role="PM">
+                    <label class="seat-check">
+                      <input type="checkbox" id="seat-PM" checked />
+                      <span class="seat-label"><strong>PM</strong> · Prime Minister <small>C-M-A</small></span>
+                    </label>
+                    <button type="button" class="ctrl-toggle is-human" data-role="PM" id="ctrl-PM">Human</button>
+                  </div>
+                  <div class="seat-row" data-role="DPM">
+                    <label class="seat-check">
+                      <input type="checkbox" id="seat-DPM" />
+                      <span class="seat-label"><strong>DPM</strong> · Deputy PM <small>R-R-A</small></span>
+                    </label>
+                    <button type="button" class="ctrl-toggle is-human" data-role="DPM" id="ctrl-DPM">Human</button>
+                  </div>
+                  <div class="seat-row" data-role="GW">
+                    <label class="seat-check">
+                      <input type="checkbox" id="seat-GW" />
+                      <span class="seat-label"><strong>GW</strong> · Gov Whip <small>C-W</small></span>
+                    </label>
+                    <button type="button" class="ctrl-toggle is-human" data-role="GW" id="ctrl-GW">Human</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Opposition Seats -->
+              <div class="side-panel side-opp">
+                <div class="side-panel-title">
+                  <span>Opposition</span>
+                  <span class="side-tag">Opposes Motion</span>
+                </div>
+                <div class="seat-list" id="opp-seat-list">
+                  <div class="seat-row" data-role="LO">
+                    <label class="seat-check">
+                      <input type="checkbox" id="seat-LO" checked />
+                      <span class="seat-label"><strong>LO</strong> · Leader of Opp <small>S-R-A</small></span>
+                    </label>
+                    <button type="button" class="ctrl-toggle is-ai" data-role="LO" id="ctrl-LO">AI</button>
+                  </div>
+                  <div class="seat-row" data-role="DLO">
+                    <label class="seat-check">
+                      <input type="checkbox" id="seat-DLO" />
+                      <span class="seat-label"><strong>DLO</strong> · Deputy LO <small>R-R-A</small></span>
+                    </label>
+                    <button type="button" class="ctrl-toggle is-ai" data-role="DLO" id="ctrl-DLO">AI</button>
+                  </div>
+                  <div class="seat-row" data-role="OW">
+                    <label class="seat-check">
+                      <input type="checkbox" id="seat-OW" />
+                      <span class="seat-label"><strong>OW</strong> · Opp Whip <small>C-W</small></span>
+                    </label>
+                    <button type="button" class="ctrl-toggle is-ai" data-role="OW" id="ctrl-OW">AI</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="lineup-footer-row">
+              <label class="checkbox-inline">
+                <input type="checkbox" id="seat-REPLY" />
+                <span>Include Reply Speeches <strong>(Opp Reply → Gov Reply · W-W, no POIs)</strong></span>
+              </label>
+              <button type="button" class="btn btn-sm btn-ghost" id="btn-swap-sides">Swap Gov / Opp Control</button>
+            </div>
+
+            <div class="reply-ctrl-row hidden" id="reply-ctrl-row">
+              <div class="reply-ctrl-item">
+                <span>Opp Reply (OR):</span>
+                <button type="button" class="ctrl-toggle is-ai" data-role="OR" id="ctrl-OR">AI</button>
+              </div>
+              <div class="reply-ctrl-item">
+                <span>Gov Reply (GR):</span>
+                <button type="button" class="ctrl-toggle is-human" data-role="GR" id="ctrl-GR">Human</button>
+              </div>
+            </div>
+
+            <div class="order-preview">
+              <span class="order-preview-label">Speaking Order:</span>
+              <div id="speaking-order-preview" class="order-chips"></div>
+            </div>
+          </div>
+
+          <!-- AI Difficulty & Voice Card -->
+          <div class="card" id="ai-config-card">
+            <div class="card-header">
+              <h2>3. AI Opponent &amp; Listening Mode</h2>
+            </div>
+
+            <div class="difficulty-grid" role="radiogroup" aria-label="AI Difficulty">
+              <button type="button" class="diff-card" data-diff="hs" id="btn-diff-hs">
+                <div class="diff-title">High School <span class="diff-tag diff-easy">Easy</span></div>
+                <div class="diff-desc">Simple vocabulary, clear AREL points, occasional logical fallacies (Slippery Slope, False Dilemma, Hasty Gen) to catch.</div>
+              </button>
+              <button type="button" class="diff-card selected" data-diff="college" id="btn-diff-college">
+                <div class="diff-title">College <span class="diff-tag diff-mid">Normal</span></div>
+                <div class="diff-desc">Sharp T-B-B-T rebuttals, strong S-R-P weighing, strategic POIs.</div>
+              </button>
+              <button type="button" class="diff-card" data-diff="pro" id="btn-diff-pro">
+                <div class="diff-title">Professional <span class="diff-tag diff-hard">Hard</span></div>
+                <div class="diff-desc">Ruthless clash, turning arguments, tight framing, tough POIs.</div>
+              </button>
+            </div>
+
+            <div class="voice-controls-grid">
+              <div class="field">
+                <label for="ai-voice-select">AI Voice (SpeechSynthesis)</label>
+                <select id="ai-voice-select">
+                  <option value="">Default English Voice</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="ai-rate-slider">AI Speech Speed: <strong id="ai-rate-value">1.00×</strong></label>
+                <input type="range" id="ai-rate-slider" min="0.75" max="1.6" step="0.05" value="1.0" />
+              </div>
+            </div>
+
+            <label class="toggle-row" for="toggle-hide-ai-subs">
+              <div>
+                <strong>Hide AI Subtitles (Real-Round Listening Mode)</strong>
+                <div class="muted small">Practice flowing by ear — AI audio plays aloud without live text on screen.</div>
+              </div>
+              <input type="checkbox" id="toggle-hide-ai-subs" class="switch-input" />
+            </label>
+          </div>
+        </div>
+
+        <!-- Motion & Timers Column -->
+        <div class="setup-col">
+          <!-- Motion Selector Card -->
+          <div class="card">
+            <div class="card-header">
+              <h2>4. Select Motion</h2>
+              <div class="btn-row-tight">
+                <button type="button" class="btn btn-sm btn-ghost" id="btn-random-motion">Random</button>
+                <button type="button" class="btn btn-sm btn-secondary" id="btn-ai-motion">AI Generate Motion</button>
+              </div>
+            </div>
+
+            <div class="category-chips" id="motion-category-chips">
+              <button type="button" class="cat-chip active" data-cat="All">All</button>
+              <button type="button" class="cat-chip" data-cat="Education">Education</button>
+              <button type="button" class="cat-chip" data-cat="AI & Tech">AI &amp; Tech</button>
+              <button type="button" class="cat-chip" data-cat="Social Media">Social Media</button>
+              <button type="button" class="cat-chip" data-cat="Family & Society">Family &amp; Society</button>
+              <button type="button" class="cat-chip" data-cat="Economics">Economics</button>
+              <button type="button" class="cat-chip" data-cat="PH / Asian">PH / Asian</button>
+            </div>
+
+            <div class="field">
+              <label for="motion-select">Curated ASPAR Motions (<span id="motion-count">18</span>)</label>
+              <select id="motion-select" size="1"></select>
+            </div>
+
+            <div class="motion-preview-box">
+              <span class="motion-tag" id="selected-motion-cat">Education</span>
+              <p id="selected-motion-text" class="motion-preview-text"></p>
+            </div>
+
+            <div class="field">
+              <label for="custom-motion-input">Or Enter a Custom Motion <span class="muted">(overrides dropdown)</span></label>
+              <input type="text" id="custom-motion-input" placeholder="e.g., This House would abolish graded homework in elementary schools." />
+            </div>
+          </div>
+
+          <!-- Tweakable Timers Card -->
+          <div class="card">
+            <div class="card-header">
+              <h2>5. Tweakable Timers</h2>
+            </div>
+
+            <div class="timer-settings-grid">
+              <div class="field">
+                <label for="input-prep-mins">Prep Time (minutes)</label>
+                <input type="number" id="input-prep-mins" min="0" max="30" step="1" value="5" />
+                <div class="quick-chips" data-target="input-prep-mins">
+                  <button type="button" data-val="0">0m</button>
+                  <button type="button" data-val="3">3m</button>
+                  <button type="button" data-val="5" class="active">5m</button>
+                  <button type="button" data-val="10">10m</button>
+                  <button type="button" data-val="15">15m</button>
+                </div>
+              </div>
+
+              <div class="field">
+                <label for="input-speak-mins">Speaking Time (minutes)</label>
+                <input type="number" id="input-speak-mins" min="1" max="15" step="1" value="5" />
+                <div class="quick-chips" data-target="input-speak-mins">
+                  <button type="button" data-val="2">2m</button>
+                  <button type="button" data-val="3">3m</button>
+                  <button type="button" data-val="5" class="active">5m</button>
+                  <button type="button" data-val="7">7m</button>
+                </div>
+              </div>
+
+              <div class="field">
+                <label for="input-reply-mins">Reply Time (minutes)</label>
+                <input type="number" id="input-reply-mins" min="1" max="10" step="1" value="3" />
+                <div class="quick-chips" data-target="input-reply-mins">
+                  <button type="button" data-val="2">2m</button>
+                  <button type="button" data-val="3" class="active">3m</button>
+                  <button type="button" data-val="4">4m</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="poi-rule-box">
+              <div class="poi-rule-title">Auto-Scaled POI Protected Time</div>
+              <div id="poi-rule-preview" class="poi-rule-text"></div>
+            </div>
+          </div>
+
+          <!-- Offline Info Notice -->
+          <div id="setup-offline-banner" class="info-banner">
+            <strong>No Gemini API key set (Offline Fallback Active).</strong>
+            Timers, 2-Player Pass-and-Play, notes, 32-phrase drawer, live `en-PH` subtitles, noise-smart pause tracking, and heuristic grading work out of the box. Add a free Google AI Studio key in <strong>API Settings</strong> for dynamic AI opponents, audio-verified transcripts, and full adjudication.
+          </div>
+
+          <!-- Launch Actions -->
+          <div class="launch-actions">
+            <button type="button" id="btn-start-prep" class="btn btn-primary btn-lg">Enter Prep Room</button>
+            <button type="button" id="btn-start-direct" class="btn btn-secondary btn-lg">Skip Prep &amp; Start Debate</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 2: PREP ROOM ==================== -->
+    <section id="view-prep" class="view hidden">
+      <div class="prep-topbar card">
+        <div class="prep-motion-block">
+          <span class="label-caps">Motion</span>
+          <h2 id="prep-motion-display" class="prep-motion-text"></h2>
+        </div>
+        <div class="prep-timer-block">
+          <div id="prep-timer-display" class="prep-clock">05:00</div>
+          <div class="btn-row-tight">
+            <button type="button" id="btn-prep-toggle" class="btn btn-sm btn-secondary">Pause</button>
+            <button type="button" id="btn-prep-plus1" class="btn btn-sm btn-ghost">+1 Min</button>
+            <button type="button" id="btn-prep-phrases" class="btn btn-sm btn-ghost">Phrase Bank</button>
+            <button type="button" id="btn-prep-to-chamber" class="btn btn-sm btn-primary">Enter Debate Chamber →</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="prep-layout" id="prep-layout">
+        <div class="prep-main-pad card">
+          <div class="prep-role-tabs" id="prep-role-tabs" role="tablist"></div>
+
+          <div id="prep-role-header" class="prep-role-header"></div>
+
+          <!-- Top 3 Starter Phrases Corner Box -->
+          <div class="top3-box">
+            <div class="top3-header">
+              <span><strong>Top 3 Corner Phrases</strong> (Quick glance mid-speech)</span>
+              <button type="button" class="btn btn-xs btn-ghost" id="btn-prep-fill-starter">Load Starter 3</button>
+            </div>
+            <div class="top3-inputs">
+              <input type="text" id="prep-top3-1" placeholder="1. Framing / Opening phrase..." />
+              <input type="text" id="prep-top3-2" placeholder="2. Rebuttal / Pivot phrase..." />
+              <input type="text" id="prep-top3-3" placeholder="3. Weighing / Link Back phrase..." />
+            </div>
+          </div>
+
+          <div id="prep-blueprint-fields" class="blueprint-fields"></div>
+        </div>
+
+        <!-- Collapsible Quick Phrase Bank Drawer inside Prep -->
+        <aside class="prep-phrase-drawer card" id="prep-phrase-drawer">
+          <div class="drawer-header">
+            <div>
+              <h3>Quick Phrase Bank (32)</h3>
+              <p class="muted small">Click any phrase to insert into your focused note box.</p>
+            </div>
+            <button type="button" class="icon-btn" id="btn-close-prep-phrases" aria-label="Collapse Phrase Bank">✕</button>
+          </div>
+          <div class="phrase-search-bar">
+            <input type="search" id="prep-phrase-search" placeholder="Search phrases..." />
+          </div>
+          <div class="phrase-filter-chips" id="prep-phrase-filters"></div>
+          <div class="phrase-list" id="prep-phrase-list"></div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 3: LIVE DEBATE CHAMBER ==================== -->
+    <section id="view-chamber" class="view hidden">
+      <!-- Compact Motion + Stepper Strip -->
+      <div class="chamber-header card">
+        <div class="chamber-motion-row">
+          <div class="chamber-motion-wrap">
+            <span class="label-caps">Motion</span>
+            <span id="chamber-motion-display" class="chamber-motion-text"></span>
+          </div>
+          <div class="chamber-toolbar">
+            <button type="button" id="btn-chamber-notes" class="btn btn-xs btn-ghost">My Notes</button>
+            <button type="button" id="btn-chamber-phrases" class="btn btn-xs btn-ghost">Phrase Bank</button>
+            <button type="button" id="btn-bell-mute" class="btn btn-xs btn-ghost" title="Toggle Audio Bell Chimes">Bell: On</button>
+            <button type="button" id="btn-manual-bell" class="btn btn-xs btn-ghost" title="Ring Bell Manually">Ring Bell</button>
+            <button type="button" id="btn-end-round-early" class="btn btn-xs btn-danger-outline">End &amp; Adjudicate</button>
+          </div>
+        </div>
+        <div class="speaker-stepper" id="speaker-stepper"></div>
+      </div>
+
+      <!-- Pass-Device / Ready Interstitial Curtain -->
+      <div id="turn-interstitial" class="interstitial-card card hidden">
+        <div class="interstitial-side-tag" id="interstitial-side-tag">Government</div>
+        <h2 id="interstitial-title">Pass device to Prime Minister</h2>
+        <p id="interstitial-subtitle" class="muted"></p>
+        <div class="interstitial-blueprint" id="interstitial-blueprint"></div>
+        <div class="interstitial-actions">
+          <button type="button" id="btn-turn-ready" class="btn btn-primary btn-lg">I'm Ready — Begin Turn</button>
+        </div>
+      </div>
+
+      <!-- Main Active Chamber Stage -->
+      <div id="chamber-stage" class="chamber-stage">
+        <div class="stage-primary card" id="stage-primary-card">
+          <!-- Active Speaker Identity -->
+          <div class="active-speaker-bar" id="active-speaker-bar">
+            <div class="speaker-id-group">
+              <span class="speaker-side-badge" id="active-side-badge">GOV</span>
+              <div>
+                <h2 id="active-speaker-name">Prime Minister (PM)</h2>
+                <div class="speaker-meta" id="active-speaker-meta">Human · Blueprint: C-M-A</div>
+              </div>
+            </div>
+            <div class="blueprint-pills" id="active-blueprint-pills"></div>
+          </div>
+
+          <!-- Large Color-Coded Timer -->
+          <div class="speech-timer-box phase-protected" id="speech-timer-box">
+            <div class="timer-top-meta">
+              <span class="phase-pill" id="timer-phase-pill">PROTECTED TIME — NO POIs</span>
+              <span class="timer-sub-info" id="timer-sub-info">Protected: first &amp; last 0:45</span>
+            </div>
+            <div class="timer-clock-row">
+              <span id="speech-timer-clock" class="timer-clock">00:00</span>
+              <span id="speech-timer-total" class="timer-total">/ 05:00</span>
+            </div>
+            <div class="timer-track" id="timer-track">
+              <div class="timer-zone zone-prot-start" id="zone-prot-start"></div>
+              <div class="timer-zone zone-open" id="zone-open"></div>
+              <div class="timer-zone zone-prot-end" id="zone-prot-end"></div>
+              <div class="timer-progress-head" id="timer-progress-head"></div>
+            </div>
+          </div>
+
+          <!-- HUMAN SPEECH PANEL -->
+          <div id="human-speech-panel" class="speech-panel">
+            <div class="speech-controls">
+              <button type="button" id="btn-mic-start" class="btn btn-primary">Start Speaking (Mic)</button>
+              <button type="button" id="btn-human-pause" class="btn btn-secondary" disabled>Pause</button>
+              <button type="button" id="btn-pvp-poi" class="btn btn-amber hidden" disabled>Offer POI (15s)</button>
+              <button type="button" id="btn-finish-speech" class="btn btn-success">Finish Speech →</button>
+            </div>
+
+            <!-- Mic Level + Recognition Status -->
+            <div class="audio-telemetry-row">
+              <div class="mic-meter-wrap" title="Web Audio speech-band (300–3400 Hz) level meter — does NOT affect word-gap pause detection">
+                <span class="mic-label">Mic (Speech Band)</span>
+                <div class="mic-meter-bar">
+                  <div class="mic-meter-fill" id="mic-meter-fill"></div>
+                </div>
+              </div>
+              <span id="recognition-status-pill" class="rec-pill">Idle · en-PH ready</span>
+            </div>
+
+            <!-- Noise-Smart Pause HUD -->
+            <div class="pause-hud">
+              <div class="hud-metric">
+                <span class="hud-label">Current Word Gap</span>
+                <span class="hud-value" id="hud-word-gap">0.0s</span>
+              </div>
+              <div class="hud-metric metric-good">
+                <span class="hud-label">Deliberate (1.0–2.5s)</span>
+                <span class="hud-value" id="hud-deliberate-count">0</span>
+              </div>
+              <div class="hud-metric metric-warn">
+                <span class="hud-label">Awkward (&gt;3.0s)</span>
+                <span class="hud-value" id="hud-awkward-count">0</span>
+              </div>
+              <div class="hud-metric">
+                <span class="hud-label">Live WPM</span>
+                <span class="hud-value" id="hud-live-wpm">0</span>
+              </div>
+            </div>
+
+            <!-- Crisp Live Subtitles Box -->
+            <div class="subtitle-panel">
+              <div class="subtitle-header">
+                <span>Live Subtitles <small class="muted">(en-PH / en-US · background noise ignored for pauses)</small></span>
+                <span id="hud-word-count" class="muted small">0 words</span>
+              </div>
+              <div id="live-subtitles" class="live-subtitles" aria-live="polite">
+                <span class="placeholder-text">Press "Start Speaking (Mic)" to begin live subtitles and recording. Your mic tracks spoken word gaps so fan noise or desk taps won't reset your pause timer.</span>
+              </div>
+            </div>
+
+            <!-- Manual Fallback / Correction -->
+            <details class="manual-fallback-details" id="manual-transcript-details">
+              <summary>Manual Transcript Input / Edit (Mic-free fallback)</summary>
+              <textarea id="manual-transcript-input" rows="4" placeholder="No mic available? Type or paste your speech here before clicking Finish Speech."></textarea>
+            </details>
+
+            <div id="audio-processing-banner" class="info-banner hidden">
+              <span class="spinner"></span>
+              <span id="audio-processing-text">Sending audio clip to Gemini for Philippine English verification &amp; pause audit...</span>
+            </div>
+          </div>
+
+          <!-- AI SPEECH PANEL -->
+          <div id="ai-speech-panel" class="speech-panel hidden">
+            <div class="speech-controls">
+              <button type="button" id="btn-ai-play-pause" class="btn btn-primary" disabled>Play Speech</button>
+              <button type="button" id="btn-ai-raise-poi" class="btn btn-amber" disabled>Raise POI (15s)</button>
+              <button type="button" id="btn-ai-toggle-subs" class="btn btn-ghost">Hide AI Subtitles</button>
+              <div class="inline-rate">
+                <label for="chamber-ai-rate">Speed</label>
+                <select id="chamber-ai-rate">
+                  <option value="0.85">0.85×</option>
+                  <option value="1">1.0×</option>
+                  <option value="1.15">1.15×</option>
+                  <option value="1.3">1.3×</option>
+                  <option value="1.5">1.5×</option>
+                </select>
+              </div>
+              <button type="button" id="btn-ai-next-speaker" class="btn btn-success">Next Speaker →</button>
+            </div>
+
+            <div id="ai-status-bar" class="ai-status-bar">
+              <span class="spinner hidden" id="ai-loading-spinner"></span>
+              <span id="ai-status-text">Ready to deliver AI speech.</span>
+            </div>
+
+            <!-- AI Subtitle / Real-Round Listening Shield -->
+            <div class="subtitle-panel ai-sub-panel">
+              <div class="subtitle-header">
+                <span id="ai-subtitle-label">AI Speech Transcript</span>
+                <button type="button" id="btn-ai-reveal-after" class="btn btn-xs btn-ghost hidden">Reveal Transcript</button>
+              </div>
+              <div id="ai-subtitles-box" class="live-subtitles ai-subtitles"></div>
+              <div id="ai-listening-shield" class="listening-shield hidden">
+                <div class="sound-wave" id="ai-sound-wave" aria-hidden="true">
+                  <span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+                </div>
+                <h3>Real-Round Listening Mode Active</h3>
+                <p class="muted">AI subtitles are hidden so you can practice flowing by ear. Take notes in the Flow Pad on the right!</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Inline Quick Flow Scratchpad (visible on desktop) -->
+        <aside class="stage-flow-card card">
+          <div class="flow-header">
+            <h3>Live Flow Notes</h3>
+            <span class="muted small">Track clashes &amp; POIs</span>
+          </div>
+          <div class="flow-tips">
+            <strong>Remember:</strong> Mark opponent's exact claim (T), your counter (B-B-T), and weighing (S-R-P).
+          </div>
+          <textarea id="live-flow-notes" class="flow-textarea" placeholder="Write flowing notes here while listening...&#10;&#10;Opp Claim (T):&#10;My Rebuttal (B-B-T):&#10;Weighing (S-R-P):&#10;POI Idea:"></textarea>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 4: ADJUDICATION DASHBOARD ==================== -->
+    <section id="view-adjudication" class="view hidden">
+      <div id="adj-loading-state" class="card adj-loading hidden">
+        <div class="spinner spinner-lg"></div>
+        <h2>Adjudicating Round...</h2>
+        <p class="muted">Reviewing AREL structure, T-B-B-T rebuttals, S-R-P weighing, 7 logical fallacies, 32-phrase tracker, and delivery pauses.</p>
+      </div>
+
+      <div id="adj-content" class="adj-content">
+        <div class="adj-actions-bar card no-print">
+          <div>
+            <h2>Round Adjudication &amp; Grading Report</h2>
+            <p class="muted small" id="adj-mode-badge">ASPAR Adjudication · Matter /40 · Method /40 · Manner /20</p>
+          </div>
+          <div class="btn-row-tight">
+            <button type="button" id="btn-rerun-ai-adj" class="btn btn-sm btn-secondary">Re-run AI Adjudication</button>
+            <button type="button" id="btn-export-md" class="btn btn-sm btn-ghost">Export Markdown</button>
+            <button type="button" id="btn-export-pdf" class="btn btn-sm btn-primary">Print / Save PDF</button>
+            <button type="button" id="btn-practice-again" class="btn btn-sm btn-ghost">Practice Again</button>
+          </div>
+        </div>
+
+        <div id="adj-offline-notice" class="info-banner hidden no-print">
+          <strong>Offline Heuristic Grading Shown.</strong> Add your Google AI Studio Gemini API key in <strong>API Settings</strong> and click <strong>Re-run AI Adjudication</strong> for full deep-dive LLM judging &amp; fallacy detection.
+        </div>
+
+        <!-- Winner Banner & RFD -->
+        <div class="card winner-card" id="adj-winner-card">
+          <div class="winner-badge-row">
+            <span class="winner-pill" id="adj-winner-pill">GOVERNMENT WINS</span>
+            <span class="adj-motion-label" id="adj-motion-display"></span>
+          </div>
+          <div class="team-scores-row">
+            <div class="team-score-box team-gov">
+              <span class="team-label">Government Total</span>
+              <span class="team-score-val" id="adj-gov-total">0</span>
+            </div>
+            <div class="team-vs">VS</div>
+            <div class="team-score-box team-opp">
+              <span class="team-label">Opposition Total</span>
+              <span class="team-score-val" id="adj-opp-total">0</span>
+            </div>
+          </div>
+          <div class="rfd-box">
+            <h3>Judge's Reason for Decision (RFD)</h3>
+            <p id="adj-rfd-text"></p>
+          </div>
+          <div id="adj-clashes-box" class="clashes-grid"></div>
+        </div>
+
+        <!-- Speaker Score Cards -->
+        <div class="adj-section-title">
+          <h3>Speaker Scorecard</h3>
+        </div>
+        <div class="speaker-scores-grid" id="adj-speaker-cards"></div>
+
+        <!-- Fallacy Radar (Round-Wide) -->
+        <div class="card">
+          <div class="card-header">
+            <h3>Fallacy Radar (7 Logical Fallacies)</h3>
+            <span class="muted small">Hasty Gen · Sweeping Gen · False Cause · Slippery Slope · False Dilemma · Circular Reasoning · Weak Analogy</span>
+          </div>
+          <div id="adj-fallacy-radar" class="fallacy-list"></div>
+        </div>
+
+        <!-- Detailed Speaker Audit Tabs -->
+        <div class="card">
+          <div class="card-header">
+            <h3>Detailed Speaker Audits</h3>
+            <div class="adj-speaker-tabs no-print" id="adj-speaker-tabs"></div>
+          </div>
+          <div id="adj-speaker-detail" class="speaker-detail-body"></div>
+        </div>
+
+        <!-- Print-Only All-Speaker Audits Container -->
+        <div id="adj-print-all-audits" class="print-only"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ==================== SLIDE-OVER DRAWER (CHAMBER NOTES & PHRASES) ==================== -->
+  <div id="chamber-drawer-backdrop" class="drawer-backdrop hidden no-print"></div>
+  <aside id="chamber-drawer" class="slide-drawer hidden no-print" aria-label="Prep Notes and Phrase Bank">
+    <div class="drawer-top">
+      <div class="drawer-tabs">
+        <button type="button" class="drawer-tab active" data-tab="notes" id="tab-drawer-notes">My Notes</button>
+        <button type="button" class="drawer-tab" data-tab="phrases" id="tab-drawer-phrases">Phrase Bank (32)</button>
+      </div>
+      <button type="button" class="icon-btn" id="btn-close-chamber-drawer" aria-label="Close Drawer">✕</button>
+    </div>
+
+    <div class="drawer-body" id="drawer-notes-pane">
+      <div class="drawer-role-select-row">
+        <label for="drawer-note-role">Viewing Notes For:</label>
+        <select id="drawer-note-role"></select>
+      </div>
+      <div id="drawer-notes-content"></div>
+    </div>
+
+    <div class="drawer-body hidden" id="drawer-phrases-pane">
+      <div class="phrase-search-bar">
+        <input type="search" id="chamber-phrase-search" placeholder="Search all 32 phrases..." />
+      </div>
+      <div class="phrase-filter-chips" id="chamber-phrase-filters"></div>
+      <div class="phrase-list" id="chamber-phrase-list"></div>
+    </div>
+  </aside>
+
+  <!-- ==================== INTERACTIVE 15-SECOND POI MODAL ==================== -->
+  <div id="poi-modal" class="modal-backdrop hidden no-print" role="dialog" aria-modal="true" aria-labelledby="poi-modal-title">
+    <div class="modal-card poi-modal-card">
+      <div class="modal-header">
+        <div>
+          <span class="poi-pill">POINT OF INFORMATION</span>
+          <h3 id="poi-modal-title">Opponent requests a POI</h3>
+        </div>
+        <span id="poi-countdown-label" class="poi-timer-badge">15s</span>
+      </div>
+      <div class="poi-progress-bar">
+        <div class="poi-progress-fill" id="poi-progress-fill"></div>
+      </div>
+
+      <!-- State: Prompt Accept / Decline (AI or PvP offering to Human) -->
+      <div id="poi-offer-state" class="poi-state-block">
+        <p id="poi-offer-desc" class="muted">The opposing speaker is standing to offer a Point of Information. Do you accept?</p>
+        <div class="modal-actions">
+          <button type="button" id="btn-poi-accept" class="btn btn-amber">Accept POI (15s)</button>
+          <button type="button" id="btn-poi-decline" class="btn btn-ghost">Decline ("No thank you")</button>
+        </div>
+      </div>
+
+      <!-- State: Active 15s POI Delivery (AI speaking OR PvP speaking) -->
+      <div id="poi-active-state" class="poi-state-block hidden">
+        <div class="poi-speech-bubble" id="poi-speech-text">Listening to POI...</div>
+        <div class="modal-actions">
+          <button type="button" id="btn-poi-done" class="btn btn-primary">End POI &amp; Resume Speech</button>
+        </div>
+      </div>
+
+      <!-- State: Human Asking POI to AI -->
+      <div id="poi-human-ask-state" class="poi-state-block hidden">
+        <p class="muted small">Deliver your short, sharp POI (up to 15 seconds) via voice or type it below:</p>
+        <textarea id="poi-human-input" rows="3" placeholder="e.g., How does your ban help public schools in rural provinces that lack budgets for lockable pouches?"></textarea>
+        <div class="poi-mic-row">
+          <button type="button" id="btn-poi-mic-toggle" class="btn btn-sm btn-secondary">Dictate POI (Mic)</button>
+          <span id="poi-mic-status" class="muted small"></span>
+        </div>
+        <div id="poi-ai-reply-box" class="poi-ai-reply hidden"></div>
+        <div class="modal-actions">
+          <button type="button" id="btn-poi-submit" class="btn btn-amber">Deliver POI to AI</button>
+          <button type="button" id="btn-poi-cancel" class="btn btn-ghost">Cancel &amp; Resume</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== API SETTINGS MODAL ==================== -->
+  <div id="api-modal" class="modal-backdrop hidden no-print" role="dialog" aria-modal="true" aria-labelledby="api-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="api-modal-title">API Settings (Google AI Studio / Gemini)</h3>
+        <button type="button" class="icon-btn" id="btn-close-api-modal" aria-label="Close API Settings">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="privacy-note">
+          Your API key is saved privately in your browser's <code>localStorage</code> and sent only directly to Google's Gemini REST API. It is never hardcoded or stored on any server.
+        </p>
+
+        <div class="field">
+          <label for="api-key-input">Google AI Studio API Key</label>
+          <div class="input-with-btn">
+            <input type="password" id="api-key-input" placeholder="AIza..." autocomplete="off" />
+            <button type="button" class="btn btn-sm btn-ghost" id="btn-toggle-key-vis">Show</button>
+          </div>
+          <small class="muted">Get a free key at <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">aistudio.google.com/apikey</a>. Leave blank for offline fallback mode.</small>
+        </div>
+
+        <div class="field">
+          <label for="api-model-select">Gemini Model</label>
+          <select id="api-model-select">
+            <option value="gemini-2.5-flash">gemini-2.5-flash (Recommended — Fast &amp; Audio-capable)</option>
+            <option value="gemini-2.5-pro">gemini-2.5-pro (Deeper Reasoning &amp; Adjudication)</option>
+          </select>
+        </div>
+
+        <div id="api-test-result" class="api-test-result hidden"></div>
+
+        <div class="modal-actions modal-actions-split">
+          <button type="button" id="btn-api-clear" class="btn btn-ghost">Clear Key</button>
+          <div class="btn-row-tight">
+            <button type="button" id="btn-api-test" class="btn btn-secondary">Test Connection</button>
+            <button type="button" id="btn-api-save" class="btn btn-primary">Save Settings</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== 60-SECOND PLAYBOOK MODAL ==================== -->
+  <div id="playbook-modal" class="modal-backdrop hidden no-print" role="dialog" aria-modal="true" aria-labelledby="playbook-modal-title">
+    <div class="modal-card modal-wide">
+      <div class="modal-header">
+        <h3 id="playbook-modal-title">60-Second Pre-Round Playbook (AREL Edition)</h3>
+        <button type="button" class="icon-btn" id="btn-close-playbook-modal" aria-label="Close Playbook">✕</button>
+      </div>
+      <div class="modal-body playbook-body" id="playbook-modal-content"></div>
+    </div>
+  </div>
+</body>
+</html>

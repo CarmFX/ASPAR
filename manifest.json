@@ -1,0 +1,19 @@
+{
+  "name": "ASPAR Chamber — Debate Practice (AREL Edition)",
+  "short_name": "ASPAR Chamber",
+  "description": "Offline-capable Asian Parliamentary (ASPAR) debate practice app with AREL, T-B-B-T, S-R-P, 32-phrase bank, timers, and Gemini AI adjudication.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#090d16",
+  "theme_color": "#090d16",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "192x192 512x512 any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
